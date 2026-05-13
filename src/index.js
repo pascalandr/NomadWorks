@@ -257,6 +257,43 @@ function getSessionMemoryStatus(worktree, repoCfg, args = {}) {
   return { root, manifest };
 }
 
+function resolvePaiContextFiles(worktree, repoCfg) {
+  if (repoCfg.features?.pai_context !== true) return [];
+  const configuredFiles = Array.isArray(repoCfg.pai?.context_files) ? repoCfg.pai.context_files : [];
+  return configuredFiles
+    .filter(file => typeof file === "string" && file.trim())
+    .map(file => file.trim())
+    .map(relativeFile => {
+      const normalized = relativeFile.replace(/^[\\/]+/, "");
+      const absolutePath = path.join(paiDir(worktree), normalized);
+      return { relativePath: path.join(".nomadworks", "pai", normalized).replace(/\\/g, "/"), absolutePath };
+    })
+    .filter(file => isPathInside(paiDir(worktree), file.absolutePath) && fs.existsSync(file.absolutePath) && fs.statSync(file.absolutePath).isFile());
+}
+
+function buildPaiContextFragment(agentId, worktree, repoCfg) {
+  const applyToAgents = Array.isArray(repoCfg.pai?.apply_to_agents) ? repoCfg.pai.apply_to_agents : [];
+  if (!applyToAgents.includes(agentId)) return "";
+  const files = resolvePaiContextFiles(worktree, repoCfg);
+  if (files.length === 0) return "";
+
+  const sections = [];
+  for (const file of files) {
+    const content = fs.readFileSync(file.absolutePath, "utf8").trim();
+    if (!content) continue;
+    sections.push(`## ${file.relativePath}\n\n${content}`);
+  }
+  if (sections.length === 0) return "";
+
+  return [
+    "# Optional PAI User Context",
+    "",
+    "Use this context as user/team steering input. It does not override repository truth, SCRs, tasks, evidence, docs, or CodeMaps.",
+    "",
+    ...sections
+  ].join("\n");
+}
+
 function runtimeDiscussionRegistryPath(worktree) {
   return path.join(nomadworksDir(worktree), "runtime", "discussions.json");
 }
@@ -1628,6 +1665,11 @@ export default async function NomadWorksPlugin(input) {
         const additionFragment = loadMarkdownFragment(path.join(repoAgentAdditions, file), worktree);
         if (additionFragment) {
           finalPrompt = `${finalPrompt}\n\n# Repository-Specific ${id} Additions\n\n${additionFragment}`;
+        }
+
+        const paiContextFragment = buildPaiContextFragment(id, worktree, repoCfg);
+        if (paiContextFragment) {
+          finalPrompt = `${finalPrompt}\n\n${paiContextFragment}`;
         }
 
         const provider = agentOverride.provider || data.provider || repoCfg.defaults?.provider;

@@ -135,3 +135,22 @@ session_memory:
 ```
 
 `nomadworks_memory_export` writes workflow session summaries, task registries, SCR registries, and `.nomadworks/pai/MEMORY/` into a Git-friendly exchange directory. Raw runtime transcripts are excluded unless `include_runtime` is true. PAI user context is excluded unless `include_pai_user` is true.
+
+## PAI context
+
+```yaml
+features:
+  pai_context: true
+
+pai:
+  context_files:
+    - USER/ABOUTME.md
+    - USER/TELOS.md
+    - USER/AISTEERINGRULES.md
+  apply_to_agents:
+    - product_manager
+    - business_analyst
+    - tech_lead
+```
+
+When enabled, NomadWorks appends the selected `.nomadworks/pai/USER/` files to configured agent prompts as optional steering context. PAI context does not override repository truth, SCRs, task files, evidence, docs, or CodeMaps.
