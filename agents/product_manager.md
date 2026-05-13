@@ -8,6 +8,8 @@ tools:
   nomadworks_stop_discussion: true
   nomadworks_memory_status: true
   nomadworks_memory_export: true
+  nomadworks_session_export: true
+  nomadworks_session_import: true
   nomadworks_memory_import: true
   nomadflow_run_workflow: true
   nomadflow_prompt_workflow: true

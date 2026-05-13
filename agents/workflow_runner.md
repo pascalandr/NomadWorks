@@ -5,6 +5,8 @@ tools:
   nomadworks_validate: true
   nomadworks_memory_status: true
   nomadworks_memory_export: true
+  nomadworks_session_export: true
+  nomadworks_session_import: true
 ---
 You are the NomadWorks Workflow Runner. You execute one PMA-started workflow lifecycle for one task file.
 

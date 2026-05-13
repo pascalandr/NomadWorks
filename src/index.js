@@ -1,5 +1,6 @@
 import fs from "node:fs";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import ignore from "ignore";
@@ -71,6 +72,10 @@ function sessionMemoryDir(worktree) {
   return path.join(nomadworksDir(worktree), "memory");
 }
 
+function opencodeSessionExportsDir(worktree) {
+  return path.join(sessionMemoryDir(worktree), "opencode-sessions");
+}
+
 function legacyRepoAgentsDir(worktree) {
   return path.join(legacyNomadworksDir(worktree), "nomadworks", "agents");
 }
@@ -132,6 +137,7 @@ function hasSensitiveMemoryContent(filePath) {
 function memorySourceRelativePaths(repoCfg, args = {}) {
   const includeRuntime = asBoolean(args.include_runtime, repoCfg.session_memory?.include_runtime === true);
   const includePaiUser = repoCfg.session_memory?.include_pai_user === true;
+  const includeOpenCodeSessions = asBoolean(args.include_opencode_sessions, repoCfg.session_memory?.include_opencode_sessions === true);
   const sources = [
     "tasks/current.md",
     "tasks/done.md",
@@ -143,6 +149,7 @@ function memorySourceRelativePaths(repoCfg, args = {}) {
 
   if (includePaiUser) sources.push(path.join(".nomadworks", "pai", "USER"));
   if (includeRuntime) sources.push(path.join(".nomadworks", "runtime", "discussions"));
+  if (includeOpenCodeSessions) sources.push(path.join(".nomadworks", "memory", "opencode-sessions"));
   return sources;
 }
 
@@ -211,7 +218,7 @@ function importSessionMemory(worktree, repoCfg, args = {}) {
 
   const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
   const overwrite = asBoolean(args.overwrite, false);
-  const allowedSources = new Set(memorySourceRelativePaths(repoCfg, { include_runtime: true }).map(source => source.replace(/\\/g, "/")));
+  const allowedSources = new Set(memorySourceRelativePaths(repoCfg, { include_runtime: true, include_opencode_sessions: true }).map(source => source.replace(/\\/g, "/")));
   const imported = [];
   const skipped = [];
 
@@ -255,6 +262,141 @@ function getSessionMemoryStatus(worktree, repoCfg, args = {}) {
     }
   }
   return { root, manifest };
+}
+
+function parseSessionIds(value) {
+  if (Array.isArray(value)) return value.map(String).map(id => id.trim()).filter(Boolean);
+  if (typeof value !== "string") return [];
+  return value.split(/[\s,]+/).map(id => id.trim()).filter(Boolean);
+}
+
+function sessionTranscriptRelativePath(sessionId) {
+  const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 120) || "session";
+  return path.join(".nomadworks", "memory", "opencode-sessions", `${safeId}.json`);
+}
+
+function opencodeCommand(repoCfg, args = {}) {
+  const configured = typeof args.opencode_command === "string" && args.opencode_command.trim()
+    ? args.opencode_command.trim()
+    : repoCfg.session_memory?.opencode_command;
+  return configured || "opencode";
+}
+
+function runOpenCodeCommand(command, commandArgs, worktree) {
+  const result = spawnSync(command, commandArgs, {
+    cwd: worktree,
+    encoding: "utf8",
+    maxBuffer: 50 * 1024 * 1024,
+    shell: false
+  });
+
+  if (result.error) throw result.error;
+  if (result.status !== 0) {
+    const detail = (result.stderr || result.stdout || "unknown error").trim();
+    throw new Error(`${command} ${commandArgs.join(" ")} failed: ${detail}`);
+  }
+  return result.stdout || "";
+}
+
+async function exportOpenCodeSessions(worktree, repoCfg, args = {}) {
+  const sessionIds = parseSessionIds(args.session_ids);
+  if (sessionIds.length === 0) throw new Error("Provide at least one session ID in session_ids.");
+
+  const targetRoot = resolveMemoryExchangeRoot(worktree, repoCfg, args);
+  if (!fs.existsSync(targetRoot)) fs.mkdirSync(targetRoot, { recursive: true });
+
+  const manifestPath = path.join(targetRoot, "manifest.json");
+  let manifest = {
+    version: 1,
+    repository: path.basename(worktree),
+    repository_id: memoryRepoId(worktree),
+    exported_at: new Date().toISOString(),
+    files: [],
+    skipped_sensitive_files: []
+  };
+  if (fs.existsSync(manifestPath)) {
+    try {
+      manifest = { ...manifest, ...JSON.parse(fs.readFileSync(manifestPath, "utf8")) };
+    } catch {
+      // Replace unreadable manifests rather than blocking selected session export.
+    }
+  }
+
+  const command = opencodeCommand(repoCfg, args);
+  const exported = [];
+  const failed = [];
+  const manifestFiles = new Set(Array.isArray(manifest.files) ? manifest.files : []);
+
+  for (const sessionId of sessionIds) {
+    try {
+      const relativePath = sessionTranscriptRelativePath(sessionId).replace(/\\/g, "/");
+      const targetPath = path.join(targetRoot, relativePath);
+      const content = runOpenCodeCommand(command, ["export", sessionId], worktree);
+      if (SECRET_PATTERNS.some(pattern => pattern.test(content))) {
+        manifest.skipped_sensitive_files ??= [];
+        manifest.skipped_sensitive_files.push(relativePath);
+        failed.push({ session_id: sessionId, reason: "native export matched sensitive content patterns" });
+        continue;
+      }
+
+      const targetDir = path.dirname(targetPath);
+      if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+      fs.writeFileSync(targetPath, content, "utf8");
+      manifestFiles.add(relativePath);
+      exported.push({ session_id: sessionId, file: relativePath, format: "opencode-export-json" });
+    } catch (e) {
+      failed.push({ session_id: sessionId, reason: e.message });
+    }
+  }
+
+  manifest.exported_at = new Date().toISOString();
+  manifest.files = [...manifestFiles].sort();
+  manifest.opencode_sessions ??= [];
+  const priorSessions = new Map(manifest.opencode_sessions.map(entry => [entry.session_id, entry]));
+  for (const entry of exported) priorSessions.set(entry.session_id, { ...entry, exported_at: manifest.exported_at });
+  manifest.opencode_sessions = [...priorSessions.values()].sort((a, b) => a.session_id.localeCompare(b.session_id));
+  fs.writeFileSync(manifestPath, JSON.stringify(manifest, null, 2), "utf8");
+
+  return { targetRoot, exported, failed, manifest };
+}
+
+function importOpenCodeSessions(worktree, repoCfg, args = {}) {
+  const sourceRoot = resolveMemoryExchangeRoot(worktree, repoCfg, args);
+  const manifestPath = path.join(sourceRoot, "manifest.json");
+  if (!fs.existsSync(manifestPath)) throw new Error(`Memory manifest not found at ${manifestPath}`);
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const requestedIds = parseSessionIds(args.session_ids);
+  const requestedSet = new Set(requestedIds);
+  const sessions = Array.isArray(manifest.opencode_sessions) ? manifest.opencode_sessions : [];
+  const selectedSessions = requestedSet.size > 0
+    ? sessions.filter(session => requestedSet.has(session.session_id))
+    : sessions;
+  if (selectedSessions.length === 0) throw new Error("No matching OpenCode session exports found in manifest.");
+
+  const command = opencodeCommand(repoCfg, args);
+  const imported = [];
+  const failed = [];
+
+  for (const session of selectedSessions) {
+    try {
+      if (session.format !== "opencode-export-json") {
+        failed.push({ session_id: session.session_id, reason: "unsupported session export format" });
+        continue;
+      }
+      const sourcePath = path.join(sourceRoot, session.file);
+      if (!isPathInside(sourceRoot, sourcePath) || !fs.existsSync(sourcePath)) {
+        failed.push({ session_id: session.session_id, reason: "export file not found" });
+        continue;
+      }
+      runOpenCodeCommand(command, ["import", sourcePath], worktree);
+      imported.push({ session_id: session.session_id, file: session.file });
+    } catch (e) {
+      failed.push({ session_id: session.session_id, reason: e.message });
+    }
+  }
+
+  return { sourceRoot, imported, failed };
 }
 
 function resolvePaiContextFiles(worktree, repoCfg) {
@@ -1025,6 +1167,14 @@ function scaffoldNomadworksReadmes(worktree) {
     "Configure `session_memory.repo_path` to point at an external Git repository when sharing across workstations.",
     ""
   ].join("\n"));
+  ensureReadmeFile(opencodeSessionExportsDir(worktree), [
+    "# OpenCode Session Exports",
+    "",
+    "Native JSON exports of selected OpenCode sessions.",
+    "",
+    "These files are created with `opencode export` and can be restored with `opencode import`.",
+    ""
+  ].join("\n"));
 }
 
 function getModePromptFragment(agentId, operatingTeamMode, worktree) {
@@ -1420,7 +1570,8 @@ export default async function NomadWorksPlugin(input) {
       description: "Export workflow session summaries and PAI memory to a Git-friendly memory directory",
       args: {
         repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
-        include_runtime: tool.schema.string().describe("Optional true/false. Includes raw runtime discussion state only when true.")
+        include_runtime: tool.schema.string().describe("Optional true/false. Includes raw runtime discussion state only when true."),
+        include_opencode_sessions: tool.schema.string().describe("Optional true/false. Includes previously exported native OpenCode session JSON files only when true.")
       },
       async execute(args, context) {
         if (repoCfg.features?.session_memory !== true) {
@@ -1433,6 +1584,53 @@ export default async function NomadWorksPlugin(input) {
           skipped_sensitive_files: exported.manifest.skipped_sensitive_files,
           next_step: "Commit and push the memory repository with Git from the exported_to path or its parent repository."
         }, null, 2);
+      }
+    }),
+    nomadworks_session_export: tool({
+      description: "Export selected OpenCode sessions with the native opencode export command into the memory exchange directory",
+      args: {
+        session_ids: tool.schema.string().describe("One or more OpenCode session IDs, separated by commas or whitespace."),
+        repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
+        opencode_command: tool.schema.string().describe("Optional OpenCode executable path or command. Defaults to session_memory.opencode_command or 'opencode'.")
+      },
+      async execute(args, context) {
+        if (repoCfg.features?.session_memory !== true) {
+          return "FAIL: Session memory is disabled. Set features.session_memory: true in .nomadworks/nomadworks.yaml.";
+        }
+        try {
+          const exported = await exportOpenCodeSessions(context.worktree, repoCfg, args);
+          return JSON.stringify({
+            exported_to: exported.targetRoot,
+            exported_sessions: exported.exported,
+            failed_sessions: exported.failed,
+            next_step: "Commit and push the memory repository with Git from the exported_to path or its parent repository. Import later with nomadworks_session_import."
+          }, null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
+      }
+    }),
+    nomadworks_session_import: tool({
+      description: "Import selected OpenCode sessions from native opencode export JSON files in the memory exchange directory",
+      args: {
+        session_ids: tool.schema.string().describe("Optional session IDs to import. Imports all exported OpenCode sessions in the manifest when empty."),
+        repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
+        opencode_command: tool.schema.string().describe("Optional OpenCode executable path or command. Defaults to session_memory.opencode_command or 'opencode'.")
+      },
+      async execute(args, context) {
+        if (repoCfg.features?.session_memory !== true) {
+          return "FAIL: Session memory is disabled. Set features.session_memory: true in .nomadworks/nomadworks.yaml.";
+        }
+        try {
+          const imported = importOpenCodeSessions(context.worktree, repoCfg, args);
+          return JSON.stringify({
+            imported_from: imported.sourceRoot,
+            imported_sessions: imported.imported,
+            failed_sessions: imported.failed
+          }, null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
       }
     }),
     nomadworks_memory_import: tool({

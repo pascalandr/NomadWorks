@@ -132,9 +132,13 @@ session_memory:
   repo_path: ../nomadworks-memory
   include_runtime: false
   include_pai_user: false
+  include_opencode_sessions: false
+  opencode_command: opencode
 ```
 
 `nomadworks_memory_export` writes workflow session summaries, task registries, SCR registries, and `.nomadworks/pai/MEMORY/` into a Git-friendly exchange directory. Raw runtime transcripts are excluded unless `include_runtime` is true. PAI user context is excluded unless `include_pai_user` is true.
+
+Use `nomadworks_session_export` with explicit OpenCode session IDs to export selected sessions using native `opencode export <sessionID>` JSON. Use `nomadworks_session_import` on another machine to import those files with native `opencode import <file>`. Include exported session JSON files in bulk memory exports with `include_opencode_sessions` or `session_memory.include_opencode_sessions`.
 
 ## PAI context
 

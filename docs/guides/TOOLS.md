@@ -103,6 +103,7 @@ Exports portable workflow memory to the configured exchange directory.
 
 - `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
 - `include_runtime`: optional `true` or `false`. Raw runtime discussion files are excluded unless this is true.
+- `include_opencode_sessions`: optional `true` or `false`. Includes previously exported native OpenCode session JSON files only when true.
 
 ### Exported content
 
@@ -113,8 +114,40 @@ Exports portable workflow memory to the configured exchange directory.
 - `docs/scrs/done.md`
 - `.nomadworks/pai/MEMORY/`
 - `.nomadworks/pai/USER/` only when `session_memory.include_pai_user: true`
+- `.nomadworks/memory/opencode-sessions/` only when `include_opencode_sessions` or `session_memory.include_opencode_sessions` is true
 
 Files matching common secret/token/private-key patterns are skipped and listed in the export result.
+
+## `nomadworks_session_export`
+
+Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the memory exchange directory.
+
+### Arguments
+
+- `session_ids`: one or more OpenCode session IDs, separated by commas or whitespace.
+- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
+
+### Notes
+
+- Requires `features.session_memory: true`.
+- Generated files live under `.nomadworks/memory/opencode-sessions/` inside the memory exchange directory.
+- Run `nomadworks_session_import` on another machine to import them with the native `opencode import <file>` command.
+
+## `nomadworks_session_import`
+
+Imports selected OpenCode sessions from native `opencode export` JSON files in the memory exchange directory.
+
+### Arguments
+
+- `session_ids`: optional session IDs to import. Imports all exported OpenCode sessions in the manifest when empty.
+- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
+
+### Notes
+
+- Requires `features.session_memory: true`.
+- Uses the native `opencode import <file>` command in the current worktree.
 
 ## `nomadworks_memory_import`
 

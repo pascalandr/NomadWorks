@@ -24,6 +24,8 @@ session_memory:
   # repo_path: ../nomadworks-memory # Optional Git-managed memory directory, absolute or relative to the worktree
   include_runtime: false
   include_pai_user: false
+  include_opencode_sessions: false
+  # opencode_command: opencode # Optional executable path or command for native OpenCode session export/import
 
 pai:
   context_files:
