@@ -121,3 +121,17 @@ Create `.nomadworks/agents/<agent>.md` to:
 - `features.drive_to_done`: when `true`, PMA may explicitly keep a task lifecycle moving until `DONE`, `HARD BLOCKER`, or `CYCLE LIMIT` using the existing task/evidence workflow.
 - `features.session_memory`: when `true`, enables portable workflow memory export/import tools.
 - `features.pai_context`: when `true`, injects selected `.nomadworks/pai/USER` files into configured agent prompts.
+
+## Session memory
+
+```yaml
+features:
+  session_memory: true
+
+session_memory:
+  repo_path: ../nomadworks-memory
+  include_runtime: false
+  include_pai_user: false
+```
+
+`nomadworks_memory_export` writes workflow session summaries, task registries, SCR registries, and `.nomadworks/pai/MEMORY/` into a Git-friendly exchange directory. Raw runtime transcripts are excluded unless `include_runtime` is true. PAI user context is excluded unless `include_pai_user` is true.

@@ -55,8 +55,206 @@ function repoAgentAdditionsDir(worktree) {
   return path.join(nomadworksDir(worktree), "agent-additions");
 }
 
+function paiDir(worktree) {
+  return path.join(nomadworksDir(worktree), "pai");
+}
+
+function paiUserDir(worktree) {
+  return path.join(paiDir(worktree), "USER");
+}
+
+function paiMemoryDir(worktree) {
+  return path.join(paiDir(worktree), "MEMORY");
+}
+
+function sessionMemoryDir(worktree) {
+  return path.join(nomadworksDir(worktree), "memory");
+}
+
 function legacyRepoAgentsDir(worktree) {
   return path.join(legacyNomadworksDir(worktree), "nomadworks", "agents");
+}
+
+function asBoolean(value, defaultValue = false) {
+  if (typeof value === "boolean") return value;
+  if (typeof value !== "string") return defaultValue;
+  const normalized = value.trim().toLowerCase();
+  if (["true", "1", "yes", "on"].includes(normalized)) return true;
+  if (["false", "0", "no", "off"].includes(normalized)) return false;
+  return defaultValue;
+}
+
+function memoryRepoId(worktree) {
+  return path.basename(worktree).toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "repository";
+}
+
+function resolveMemoryExchangeRoot(worktree, repoCfg, args = {}) {
+  const configuredPath = typeof args.repo_path === "string" && args.repo_path.trim()
+    ? args.repo_path.trim()
+    : repoCfg.session_memory?.repo_path;
+  if (!configuredPath) return sessionMemoryDir(worktree);
+  const basePath = path.isAbsolute(configuredPath)
+    ? configuredPath
+    : path.resolve(worktree, configuredPath);
+  return path.join(basePath, memoryRepoId(worktree));
+}
+
+function isPathInside(parentPath, childPath) {
+  const relativePath = path.relative(parentPath, childPath);
+  return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
+}
+
+const SECRET_PATTERNS = [
+  /-----BEGIN [A-Z ]*PRIVATE KEY-----/i,
+  /\b(?:api[_-]?key|access[_-]?token|secret|password|credential)s?\b\s*[:=]\s*['\"]?[^\s'\"]{12,}/i,
+  /\b(?:ghp|gho|ghu|ghs|github_pat|sk-[a-z0-9])[a-z0-9_\-]{16,}\b/i
+];
+
+const SECRET_FILE_PATTERNS = [
+  /^\.env(?:\..*)?$/i,
+  /(?:secret|credential|token|private[-_]?key)/i,
+  /(?:id_rsa|id_dsa|id_ecdsa|id_ed25519)$/i
+];
+
+function shouldScanMemoryFile(filePath) {
+  const name = path.basename(filePath).toLowerCase();
+  if (name === ".ds_store" || name === "thumbs.db") return false;
+  return [".md", ".txt", ".json", ".yaml", ".yml"].includes(path.extname(name));
+}
+
+function hasSensitiveMemoryContent(filePath) {
+  if (SECRET_FILE_PATTERNS.some(pattern => pattern.test(path.basename(filePath)))) return true;
+  if (!shouldScanMemoryFile(filePath)) return false;
+  const content = fs.readFileSync(filePath, "utf8");
+  return SECRET_PATTERNS.some(pattern => pattern.test(content));
+}
+
+function memorySourceRelativePaths(repoCfg, args = {}) {
+  const includeRuntime = asBoolean(args.include_runtime, repoCfg.session_memory?.include_runtime === true);
+  const includePaiUser = repoCfg.session_memory?.include_pai_user === true;
+  const sources = [
+    "tasks/current.md",
+    "tasks/done.md",
+    "tasks/discussions",
+    "docs/scrs/current.md",
+    "docs/scrs/done.md",
+    path.join(".nomadworks", "pai", "MEMORY")
+  ];
+
+  if (includePaiUser) sources.push(path.join(".nomadworks", "pai", "USER"));
+  if (includeRuntime) sources.push(path.join(".nomadworks", "runtime", "discussions"));
+  return sources;
+}
+
+function collectMemorySources(worktree, repoCfg, args = {}) {
+  return memorySourceRelativePaths(repoCfg, args).map(relativePath => ({
+    relativePath,
+    absolutePath: path.join(worktree, relativePath)
+  })).filter(source => fs.existsSync(source.absolutePath));
+}
+
+function copyMemoryPath(sourcePath, targetPath, sourceRoot, manifest, skippedSensitiveFiles) {
+  const stat = fs.statSync(sourcePath);
+  if (stat.isDirectory()) {
+    if (!fs.existsSync(targetPath)) fs.mkdirSync(targetPath, { recursive: true });
+    for (const entry of fs.readdirSync(sourcePath)) {
+      copyMemoryPath(path.join(sourcePath, entry), path.join(targetPath, entry), sourceRoot, manifest, skippedSensitiveFiles);
+    }
+    return;
+  }
+
+  if (!stat.isFile()) return;
+  const relativePath = path.relative(sourceRoot, sourcePath).replace(/\\/g, "/");
+  if (hasSensitiveMemoryContent(sourcePath)) {
+    skippedSensitiveFiles.push(relativePath);
+    return;
+  }
+
+  const targetDir = path.dirname(targetPath);
+  if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+  fs.copyFileSync(sourcePath, targetPath);
+  manifest.files.push(relativePath);
+}
+
+function exportSessionMemory(worktree, repoCfg, args = {}) {
+  const targetRoot = resolveMemoryExchangeRoot(worktree, repoCfg, args);
+  if (fs.existsSync(targetRoot)) fs.rmSync(targetRoot, { recursive: true, force: true });
+  fs.mkdirSync(targetRoot, { recursive: true });
+
+  const manifest = {
+    version: 1,
+    repository: path.basename(worktree),
+    repository_id: memoryRepoId(worktree),
+    exported_at: new Date().toISOString(),
+    files: [],
+    skipped_sensitive_files: []
+  };
+
+  for (const source of collectMemorySources(worktree, repoCfg, args)) {
+    copyMemoryPath(
+      source.absolutePath,
+      path.join(targetRoot, source.relativePath),
+      worktree,
+      manifest,
+      manifest.skipped_sensitive_files
+    );
+  }
+
+  fs.writeFileSync(path.join(targetRoot, "manifest.json"), JSON.stringify(manifest, null, 2), "utf8");
+  return { targetRoot, manifest };
+}
+
+function importSessionMemory(worktree, repoCfg, args = {}) {
+  const sourceRoot = resolveMemoryExchangeRoot(worktree, repoCfg, args);
+  const manifestPath = path.join(sourceRoot, "manifest.json");
+  if (!fs.existsSync(manifestPath)) throw new Error(`Memory manifest not found at ${manifestPath}`);
+
+  const manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+  const overwrite = asBoolean(args.overwrite, false);
+  const allowedSources = new Set(memorySourceRelativePaths(repoCfg, { include_runtime: true }).map(source => source.replace(/\\/g, "/")));
+  const imported = [];
+  const skipped = [];
+
+  for (const relativeFile of manifest.files || []) {
+    const normalizedRelativeFile = relativeFile.replace(/\\/g, "/");
+    const isAllowed = [...allowedSources].some(allowed => normalizedRelativeFile === allowed || normalizedRelativeFile.startsWith(`${allowed}/`));
+    if (!isAllowed) {
+      skipped.push({ file: normalizedRelativeFile, reason: "not allowed" });
+      continue;
+    }
+
+    const sourcePath = path.join(sourceRoot, normalizedRelativeFile);
+    const targetPath = path.join(worktree, normalizedRelativeFile);
+    if (!isPathInside(sourceRoot, sourcePath) || !isPathInside(worktree, targetPath) || !fs.existsSync(sourcePath)) {
+      skipped.push({ file: normalizedRelativeFile, reason: "invalid path" });
+      continue;
+    }
+    if (fs.existsSync(targetPath) && !overwrite) {
+      skipped.push({ file: normalizedRelativeFile, reason: "exists" });
+      continue;
+    }
+
+    const targetDir = path.dirname(targetPath);
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(sourcePath, targetPath);
+    imported.push(normalizedRelativeFile);
+  }
+
+  return { sourceRoot, manifest, imported, skipped };
+}
+
+function getSessionMemoryStatus(worktree, repoCfg, args = {}) {
+  const root = resolveMemoryExchangeRoot(worktree, repoCfg, args);
+  const manifestPath = path.join(root, "manifest.json");
+  let manifest = null;
+  if (fs.existsSync(manifestPath)) {
+    try {
+      manifest = JSON.parse(fs.readFileSync(manifestPath, "utf8"));
+    } catch {
+      manifest = { error: "manifest.json is not valid JSON" };
+    }
+  }
+  return { root, manifest };
 }
 
 function runtimeDiscussionRegistryPath(worktree) {
@@ -756,6 +954,40 @@ function scaffoldNomadworksReadmes(worktree) {
     "- Copy a file into `.nomadworks/policies/` if you want to customize it.",
     ""
   ].join("\n"));
+  ensureReadmeFile(paiDir(worktree), [
+    "# NomadWorks PAI Context",
+    "",
+    "Optional plain-text context and memory for NomadWorks.",
+    "",
+    "- `USER/` stores selected user, team, and steering context.",
+    "- `MEMORY/` stores portable learnings, decisions, and workflow memory.",
+    "- Files here do not replace SCRs, task files, evidence, docs, or CodeMaps.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(paiUserDir(worktree), [
+    "# PAI User Context",
+    "",
+    "Optional context files read when `features.pai_context` is enabled.",
+    "",
+    "Default configured files are `ABOUTME.md`, `TELOS.md`, and `AISTEERINGRULES.md`.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(paiMemoryDir(worktree), [
+    "# PAI Memory",
+    "",
+    "Portable plain-text memory for learnings, decisions, and cross-session context.",
+    "",
+    "Keep product truth in `docs/`, task truth in `tasks/`, and evidence in `evidences/`.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(sessionMemoryDir(worktree), [
+    "# Session Memory Exchange",
+    "",
+    "Generated local exchange area for portable workflow memory.",
+    "",
+    "Configure `session_memory.repo_path` to point at an external Git repository when sharing across workstations.",
+    ""
+  ].join("\n"));
 }
 
 function getModePromptFragment(agentId, operatingTeamMode, worktree) {
@@ -1127,6 +1359,65 @@ export default async function NomadWorksPlugin(input) {
           existing.status = "active";
           saveDiscussionRegistry(context.worktree, discussionRegistry);
           return `FAIL: Discussion summarization failed.\nID: ${existing.id}\nTitle: ${existing.title}\nTranscript: ${existing.transcriptPath}\nFinal Summary Target: ${existing.summaryPath}\nReason: ${err.message}`;
+        }
+      }
+    }),
+    nomadworks_memory_status: tool({
+      description: "Show portable NomadWorks session and PAI memory exchange status",
+      args: {
+        repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty.")
+      },
+      async execute(args, context) {
+        if (repoCfg.features?.session_memory !== true) {
+          return "FAIL: Session memory is disabled. Set features.session_memory: true in .nomadworks/nomadworks.yaml.";
+        }
+        const status = getSessionMemoryStatus(context.worktree, repoCfg, args);
+        return JSON.stringify({
+          root: status.root,
+          has_manifest: Boolean(status.manifest),
+          manifest: status.manifest
+        }, null, 2);
+      }
+    }),
+    nomadworks_memory_export: tool({
+      description: "Export workflow session summaries and PAI memory to a Git-friendly memory directory",
+      args: {
+        repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
+        include_runtime: tool.schema.string().describe("Optional true/false. Includes raw runtime discussion state only when true.")
+      },
+      async execute(args, context) {
+        if (repoCfg.features?.session_memory !== true) {
+          return "FAIL: Session memory is disabled. Set features.session_memory: true in .nomadworks/nomadworks.yaml.";
+        }
+        const exported = exportSessionMemory(context.worktree, repoCfg, args);
+        return JSON.stringify({
+          exported_to: exported.targetRoot,
+          files: exported.manifest.files.length,
+          skipped_sensitive_files: exported.manifest.skipped_sensitive_files,
+          next_step: "Commit and push the memory repository with Git from the exported_to path or its parent repository."
+        }, null, 2);
+      }
+    }),
+    nomadworks_memory_import: tool({
+      description: "Import workflow session summaries and PAI memory from a Git-friendly memory directory",
+      args: {
+        repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
+        overwrite: tool.schema.string().describe("Optional true/false. Existing files are skipped unless true.")
+      },
+      async execute(args, context) {
+        if (repoCfg.features?.session_memory !== true) {
+          return "FAIL: Session memory is disabled. Set features.session_memory: true in .nomadworks/nomadworks.yaml.";
+        }
+        try {
+          const imported = importSessionMemory(context.worktree, repoCfg, args);
+          return JSON.stringify({
+            imported_from: imported.sourceRoot,
+            imported_files: imported.imported.length,
+            skipped_files: imported.skipped,
+            exported_at: imported.manifest.exported_at
+          }, null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
         }
       }
     }),

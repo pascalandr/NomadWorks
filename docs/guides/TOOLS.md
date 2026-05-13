@@ -82,6 +82,54 @@ This tool performs the full close flow synchronously:
 - archives the raw runtime transcript
 - returns the final closed result from the tool call itself
 
+## `nomadworks_memory_status`
+
+Shows the configured portable memory exchange path and the latest export manifest when present.
+
+### Arguments
+
+- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+
+### Notes
+
+- Requires `features.session_memory: true`.
+- The path may point at a normal folder or a Git repository managed outside NomadWorks.
+
+## `nomadworks_memory_export`
+
+Exports portable workflow memory to the configured exchange directory.
+
+### Arguments
+
+- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `include_runtime`: optional `true` or `false`. Raw runtime discussion files are excluded unless this is true.
+
+### Exported content
+
+- `tasks/current.md`
+- `tasks/done.md`
+- `tasks/discussions/`
+- `docs/scrs/current.md`
+- `docs/scrs/done.md`
+- `.nomadworks/pai/MEMORY/`
+- `.nomadworks/pai/USER/` only when `session_memory.include_pai_user: true`
+
+Files matching common secret/token/private-key patterns are skipped and listed in the export result.
+
+## `nomadworks_memory_import`
+
+Imports portable workflow memory from the configured exchange directory.
+
+### Arguments
+
+- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `overwrite`: optional `true` or `false`. Existing files are skipped unless true.
+
+### Notes
+
+- Requires `features.session_memory: true`.
+- Imports only files listed in the export manifest and only under approved NomadWorks memory/task/SCR paths.
+
 ## `nomadflow_run_workflow`
 
 Starts a `workflow_runner` session for a complex task.

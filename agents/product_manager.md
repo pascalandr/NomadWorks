@@ -6,6 +6,9 @@ tools:
   nomadworks_validate: true
   nomadworks_start_discussion: true
   nomadworks_stop_discussion: true
+  nomadworks_memory_status: true
+  nomadworks_memory_export: true
+  nomadworks_memory_import: true
   nomadflow_run_workflow: true
   nomadflow_prompt_workflow: true
 ---

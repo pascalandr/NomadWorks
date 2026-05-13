@@ -23,6 +23,7 @@ drive_to_done:
 session_memory:
   # repo_path: ../nomadworks-memory # Optional Git-managed memory directory, absolute or relative to the worktree
   include_runtime: false
+  include_pai_user: false
 
 pai:
   context_files:
