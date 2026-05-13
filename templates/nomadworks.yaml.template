@@ -27,7 +27,18 @@ session_memory:
   include_opencode_sessions: false
   # opencode_command: opencode # Optional executable path or command for native OpenCode session export/import
 
+sync:
+  # repo_path: ../nomadworks-memory # Optional Git-managed sync repository for global PAI and workspace memory
+  auto_pull_on_start: false
+  auto_push_on_stop: false
+
 pai:
+  global:
+    enabled: true
+    sync: true
+  workspace:
+    enabled: true
+    sync: true
   context_files:
     - USER/ABOUTME.md
     - USER/TELOS.md

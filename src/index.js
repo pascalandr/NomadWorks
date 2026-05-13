@@ -2,6 +2,7 @@ import fs from "node:fs";
 import path from "node:path";
 import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
+import os from "node:os";
 import YAML from "yaml";
 import ignore from "ignore";
 
@@ -17,6 +18,7 @@ const MINI_MODE_AGENTS = new Set(["product_manager", "business_analyst", "tech_l
 const DISCUSSION_BACKFILL_FETCH_LIMIT = 100;
 const NOMADWORKS_DIRNAME = ".nomadworks";
 const LEGACY_NOMADWORKS_DIRNAME = ".codenomad";
+const SYNC_MANIFEST = "manifest.json";
 
 const activeWorkflows = new Map(); // sessionId -> { pmaSessionId, taskPath, track }
 
@@ -76,6 +78,43 @@ function opencodeSessionExportsDir(worktree) {
   return path.join(sessionMemoryDir(worktree), "opencode-sessions");
 }
 
+function expandHome(inputPath) {
+  if (typeof inputPath !== "string" || !inputPath.trim()) return inputPath;
+  const trimmed = inputPath.trim();
+  if (trimmed === "~") return os.homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) return path.join(os.homedir(), trimmed.slice(2));
+  return trimmed;
+}
+
+function globalNomadworksDir(options = {}) {
+  const configuredRoot = options.global_root || options.nomadworks_root;
+  if (configuredRoot) return path.resolve(expandHome(configuredRoot));
+  const base = process.platform === "win32"
+    ? (process.env.APPDATA || path.join(os.homedir(), "AppData", "Roaming"))
+    : path.join(os.homedir(), ".config");
+  return path.join(base, "nomadworks");
+}
+
+function globalPaiDir(options = {}) {
+  return path.resolve(expandHome(options.pai_root || path.join(globalNomadworksDir(options), "pai")));
+}
+
+function globalPaiUserDir(options = {}) {
+  return path.join(globalPaiDir(options), "USER");
+}
+
+function globalPaiMemoryDir(options = {}) {
+  return path.join(globalPaiDir(options), "MEMORY");
+}
+
+function globalPaiLearningsDir(options = {}) {
+  return path.join(globalPaiDir(options), "LEARNINGS");
+}
+
+function workspaceSyncRoot(syncRoot, worktree) {
+  return path.join(syncRoot, "workspaces", memoryRepoId(worktree));
+}
+
 function legacyRepoAgentsDir(worktree) {
   return path.join(legacyNomadworksDir(worktree), "nomadworks", "agents");
 }
@@ -96,12 +135,24 @@ function memoryRepoId(worktree) {
 function resolveMemoryExchangeRoot(worktree, repoCfg, args = {}) {
   const configuredPath = typeof args.repo_path === "string" && args.repo_path.trim()
     ? args.repo_path.trim()
-    : repoCfg.session_memory?.repo_path;
+    : repoCfg.session_memory?.repo_path || repoCfg.sync?.repo_path;
   if (!configuredPath) return sessionMemoryDir(worktree);
-  const basePath = path.isAbsolute(configuredPath)
-    ? configuredPath
-    : path.resolve(worktree, configuredPath);
+  const expandedPath = expandHome(configuredPath);
+  const basePath = path.isAbsolute(expandedPath)
+    ? expandedPath
+    : path.resolve(worktree, expandedPath);
   return path.join(basePath, memoryRepoId(worktree));
+}
+
+function resolveSyncRoot(worktree, repoCfg, options = {}, args = {}) {
+  const configuredPath = typeof args.repo_path === "string" && args.repo_path.trim()
+    ? args.repo_path.trim()
+    : repoCfg.sync?.repo_path || repoCfg.session_memory?.repo_path || options.sync_repo_path;
+  if (!configuredPath) return path.join(sessionMemoryDir(worktree), "sync");
+  const expandedPath = expandHome(configuredPath);
+  return path.isAbsolute(expandedPath)
+    ? expandedPath
+    : path.resolve(worktree, expandedPath);
 }
 
 function isPathInside(parentPath, childPath) {
@@ -399,24 +450,167 @@ function importOpenCodeSessions(worktree, repoCfg, args = {}) {
   return { sourceRoot, imported, failed };
 }
 
-function resolvePaiContextFiles(worktree, repoCfg) {
+function normalizeSyncScopes(value) {
+  if (Array.isArray(value)) return value.map(String).map(scope => scope.trim().toLowerCase()).filter(Boolean);
+  if (typeof value !== "string" || !value.trim()) return ["global", "workspace"];
+  const normalized = value.trim().toLowerCase();
+  if (normalized === "all") return ["global", "workspace"];
+  return normalized.split(/[\s,]+/).filter(Boolean);
+}
+
+function copyTree(sourceRoot, targetRoot, options = {}) {
+  const copied = [];
+  const skipped = [];
+  if (!fs.existsSync(sourceRoot)) return { copied, skipped };
+  if (!fs.existsSync(targetRoot)) fs.mkdirSync(targetRoot, { recursive: true });
+
+  const walk = (sourcePath) => {
+    const stat = fs.statSync(sourcePath);
+    if (stat.isDirectory()) {
+      for (const entry of fs.readdirSync(sourcePath)) walk(path.join(sourcePath, entry));
+      return;
+    }
+    if (!stat.isFile()) return;
+
+    const relativePath = path.relative(sourceRoot, sourcePath).replace(/\\/g, "/");
+    if (options.skipFiles?.includes(relativePath)) return;
+    const targetPath = path.join(targetRoot, relativePath);
+    if (hasSensitiveMemoryContent(sourcePath)) {
+      skipped.push({ file: relativePath, reason: "sensitive" });
+      return;
+    }
+    if (fs.existsSync(targetPath) && !options.overwrite) {
+      skipped.push({ file: relativePath, reason: "exists" });
+      return;
+    }
+    const targetDir = path.dirname(targetPath);
+    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
+    fs.copyFileSync(sourcePath, targetPath);
+    copied.push(relativePath);
+  };
+
+  walk(sourceRoot);
+  return { copied, skipped };
+}
+
+function syncStatus(worktree, repoCfg, options, args = {}) {
+  const root = resolveSyncRoot(worktree, repoCfg, options, args);
+  const globalManifestPath = path.join(root, "global-pai", SYNC_MANIFEST);
+  const workspaceManifestPath = path.join(workspaceSyncRoot(root, worktree), SYNC_MANIFEST);
+  const readManifest = (filePath) => {
+    if (!fs.existsSync(filePath)) return null;
+    try {
+      return JSON.parse(fs.readFileSync(filePath, "utf8"));
+    } catch {
+      return { error: "manifest is not valid JSON" };
+    }
+  };
+  return {
+    sync_root: root,
+    global_pai_root: globalPaiDir(options),
+    workspace_root: workspaceSyncRoot(root, worktree),
+    global_manifest: readManifest(globalManifestPath),
+    workspace_manifest: readManifest(workspaceManifestPath)
+  };
+}
+
+function syncExport(worktree, repoCfg, options, args = {}) {
+  const root = resolveSyncRoot(worktree, repoCfg, options, args);
+  const scopes = normalizeSyncScopes(args.scopes);
+  const result = { sync_root: root, exported: {}, skipped: {} };
+  if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
+
+  if (scopes.includes("global")) {
+    scaffoldGlobalPai(options);
+    const targetRoot = path.join(root, "global-pai");
+    if (fs.existsSync(targetRoot)) fs.rmSync(targetRoot, { recursive: true, force: true });
+    const copied = copyTree(globalPaiDir(options), targetRoot, { overwrite: true });
+    const manifest = {
+      version: 1,
+      scope: "global-pai",
+      exported_at: new Date().toISOString(),
+      files: copied.copied,
+      skipped_files: copied.skipped
+    };
+    fs.writeFileSync(path.join(targetRoot, SYNC_MANIFEST), JSON.stringify(manifest, null, 2), "utf8");
+    result.exported.global = copied.copied.length;
+    result.skipped.global = copied.skipped;
+  }
+
+  if (scopes.includes("workspace")) {
+    const exported = exportSessionMemory(worktree, repoCfg, { ...args, repo_path: path.join(root, "workspaces") });
+    result.exported.workspace = exported.manifest.files.length;
+    result.skipped.workspace = exported.manifest.skipped_sensitive_files;
+  }
+
+  return result;
+}
+
+function syncImport(worktree, repoCfg, options, args = {}) {
+  const root = resolveSyncRoot(worktree, repoCfg, options, args);
+  const scopes = normalizeSyncScopes(args.scopes);
+  const overwrite = asBoolean(args.overwrite, false);
+  const result = { sync_root: root, imported: {}, skipped: {} };
+
+  if (scopes.includes("global")) {
+    const sourceRoot = path.join(root, "global-pai");
+    const copied = copyTree(sourceRoot, globalPaiDir(options), { overwrite, skipFiles: [SYNC_MANIFEST] });
+    result.imported.global = copied.copied.length;
+    result.skipped.global = copied.skipped;
+  }
+
+  if (scopes.includes("workspace")) {
+    const imported = importSessionMemory(worktree, repoCfg, { ...args, repo_path: path.join(root, "workspaces"), overwrite });
+    result.imported.workspace = imported.imported.length;
+    result.skipped.workspace = imported.skipped;
+  }
+
+  return result;
+}
+
+function runGitSyncCommand(syncRoot, args) {
+  if (!fs.existsSync(syncRoot)) fs.mkdirSync(syncRoot, { recursive: true });
+  const result = spawnSync("git", args, { cwd: syncRoot, encoding: "utf8", shell: false });
+  if (result.error) throw result.error;
+  return { status: result.status, stdout: result.stdout, stderr: result.stderr };
+}
+
+function resolvePaiContextFiles(worktree, repoCfg, options = {}) {
   if (repoCfg.features?.pai_context !== true) return [];
   const configuredFiles = Array.isArray(repoCfg.pai?.context_files) ? repoCfg.pai.context_files : [];
-  return configuredFiles
+  const includeGlobal = repoCfg.pai?.global?.enabled !== false && options.pai_global !== false;
+  const includeWorkspace = repoCfg.pai?.workspace?.enabled !== false;
+  const files = [];
+
+  if (includeGlobal) {
+    files.push(...configuredFiles
+      .filter(file => typeof file === "string" && file.trim())
+      .map(file => file.trim())
+      .map(relativeFile => {
+        const normalized = relativeFile.replace(/^[\\/]+/, "");
+        const absolutePath = path.join(globalPaiDir(options), normalized);
+        return { relativePath: path.join("global-pai", normalized).replace(/\\/g, "/"), absolutePath, root: globalPaiDir(options) };
+      }));
+  }
+
+  if (includeWorkspace) {
+    files.push(...configuredFiles
     .filter(file => typeof file === "string" && file.trim())
     .map(file => file.trim())
     .map(relativeFile => {
       const normalized = relativeFile.replace(/^[\\/]+/, "");
       const absolutePath = path.join(paiDir(worktree), normalized);
-      return { relativePath: path.join(".nomadworks", "pai", normalized).replace(/\\/g, "/"), absolutePath };
-    })
-    .filter(file => isPathInside(paiDir(worktree), file.absolutePath) && fs.existsSync(file.absolutePath) && fs.statSync(file.absolutePath).isFile());
+      return { relativePath: path.join(".nomadworks", "pai", normalized).replace(/\\/g, "/"), absolutePath, root: paiDir(worktree) };
+    }));
+  }
+
+  return files.filter(file => isPathInside(file.root, file.absolutePath) && fs.existsSync(file.absolutePath) && fs.statSync(file.absolutePath).isFile());
 }
 
-function buildPaiContextFragment(agentId, worktree, repoCfg) {
+function buildPaiContextFragment(agentId, worktree, repoCfg, options = {}) {
   const applyToAgents = Array.isArray(repoCfg.pai?.apply_to_agents) ? repoCfg.pai.apply_to_agents : [];
   if (!applyToAgents.includes(agentId)) return "";
-  const files = resolvePaiContextFiles(worktree, repoCfg);
+  const files = resolvePaiContextFiles(worktree, repoCfg, options);
   if (files.length === 0) return "";
 
   const sections = [];
@@ -434,6 +628,103 @@ function buildPaiContextFragment(agentId, worktree, repoCfg) {
     "",
     ...sections
   ].join("\n");
+}
+
+function scaffoldGlobalPai(options = {}) {
+  ensureReadmeFile(globalPaiDir(options), [
+    "# NomadWorks Global PAI",
+    "",
+    "Personal AI Infrastructure context shared across repositories.",
+    "",
+    "- `USER/` stores identity, TELOS, and steering context.",
+    "- `MEMORY/` stores durable cross-project memory.",
+    "- `LEARNINGS/` stores reusable lessons and improvement loops.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(globalPaiUserDir(options), [
+    "# Global PAI User Context",
+    "",
+    "Place ABOUTME.md, TELOS.md, AISTEERINGRULES.md, and other personal context here.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(globalPaiMemoryDir(options), [
+    "# Global PAI Memory",
+    "",
+    "Durable personal memory shared across NomadWorks repositories.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(globalPaiLearningsDir(options), [
+    "# Global PAI Learnings",
+    "",
+    "Reusable lessons, preferences, and improvement notes learned across sessions.",
+    ""
+  ].join("\n"));
+}
+
+function scaffoldRepository(worktree, teamMode) {
+  const requestedTeamMode = normalizeTeamMode(teamMode);
+  const cfgDir = nomadworksDir(worktree);
+  if (!fs.existsSync(cfgDir)) fs.mkdirSync(cfgDir, { recursive: true });
+
+  const agentIds = fs.existsSync(BUNDLE_AGENTS_DIR)
+    ? fs.readdirSync(BUNDLE_AGENTS_DIR).filter(f => f.endsWith(".md")).map(f => f.replace(".md", ""))
+    : [];
+
+  const nomadworksTmplPath = path.join(TEMPLATES_DIR, "nomadworks.yaml.template");
+  const codemapTmplPath = path.join(TEMPLATES_DIR, "codemap.yml.template");
+  if (!fs.existsSync(nomadworksTmplPath) || !fs.existsSync(codemapTmplPath)) {
+    throw new Error("Initialization templates not found in plugin.");
+  }
+
+  let nomadworksConfig = fs.readFileSync(nomadworksTmplPath, "utf8");
+  nomadworksConfig = nomadworksConfig.replace("{{teamMode}}", requestedTeamMode);
+
+  let agentsSection = "";
+  for (const id of agentIds) {
+    const enabled = isAgentEnabledForTeamMode(id, requestedTeamMode) ? "true" : "false";
+    agentsSection += `  ${id}:\n    enabled: ${enabled}\n`;
+  }
+  nomadworksConfig = nomadworksConfig.replace("agents:", "agents:\n" + agentsSection);
+
+  const codemapConfig = fs.readFileSync(codemapTmplPath, "utf8").replace("{{projectName}}", path.basename(worktree));
+  const created = [];
+
+  const writeIfMissing = (filePath, content) => {
+    if (!fs.existsSync(filePath)) {
+      const dirPath = path.dirname(filePath);
+      if (!fs.existsSync(dirPath)) fs.mkdirSync(dirPath, { recursive: true });
+      fs.writeFileSync(filePath, content, "utf8");
+      created.push(path.relative(worktree, filePath).replace(/\\/g, "/"));
+    }
+  };
+
+  writeIfMissing(path.join(cfgDir, "nomadworks.yaml"), nomadworksConfig);
+  writeIfMissing(path.join(worktree, "codemap.yml"), codemapConfig);
+  scaffoldNomadworksReadmes(worktree);
+
+  writeIfMissing(path.join(worktree, "tasks", "current.md"), "# Current Tasks (Backlog)\n\n## Active Discussions\n- (None)\n\n## Active\n- (None)\n\n## Todo\n- (None)\n\n## Blocked\n- (None)\n");
+  writeIfMissing(path.join(worktree, "tasks", "done.md"), "# Completed Tasks (Registry)\n\n| Date | Task ID | SCR ID | Commit | Summary |\n| :--- | :--- | :--- | :--- | :--- |\n");
+  writeIfMissing(path.join(worktree, "docs", "scrs", "current.md"), "# Current Spec Change Requests (Backlog)\n\n## Active/Review\n- (None)\n\n## Approved (Ready for Implementation)\n- (None)\n\n## Proposed\n- (None)\n");
+  writeIfMissing(path.join(worktree, "docs", "scrs", "done.md"), "# Implemented Spec Change Requests\n\n| Date | SCR ID | Title | Related Feature | Task ID |\n| :--- | :--- | :--- | :--- | :--- |\n");
+
+  return { teamMode: requestedTeamMode, created };
+}
+
+function hasGitRepository(worktree) {
+  let current = worktree;
+  while (current && current !== path.dirname(current)) {
+    if (fs.existsSync(path.join(current, ".git"))) return true;
+    current = path.dirname(current);
+  }
+  return false;
+}
+
+function normalizeOnboarding(value) {
+  if (value === true) return "auto";
+  if (typeof value !== "string") return "suggest";
+  const normalized = value.trim().toLowerCase();
+  if (["auto", "suggest", "off"].includes(normalized)) return normalized;
+  return "suggest";
 }
 
 function runtimeDiscussionRegistryPath(worktree) {
@@ -1195,10 +1486,26 @@ function getModePromptFragment(agentId, operatingTeamMode, worktree) {
 }
 
 export default async function NomadWorksPlugin(input) {
+  const pluginOptions = input.options || input.config || {};
   const worktree = path.resolve(input.worktree || process.cwd());
   const debugDir = generatedAgentsDir(worktree);
   const configPath = resolveConfigPath(worktree);
   const discussionRegistry = loadDiscussionRegistry(worktree);
+  const onboardingMode = normalizeOnboarding(pluginOptions.onboarding ?? pluginOptions.auto_init);
+  const defaultTeamMode = normalizeTeamMode(pluginOptions.default_team_mode || pluginOptions.team_mode || "full");
+
+  scaffoldGlobalPai(pluginOptions);
+
+  if (!fs.existsSync(configPath) && onboardingMode === "auto") {
+    const gitOnly = pluginOptions.auto_init_git_repos_only !== false;
+    if (!gitOnly || hasGitRepository(worktree)) {
+      try {
+        scaffoldRepository(worktree, defaultTeamMode);
+      } catch (e) {
+        console.error(`[NomadWorks] Auto-onboarding failed for ${worktree}:`, e);
+      }
+    }
+  }
 
   // Load project-specific configuration
   let repoCfg = { agents: {}, defaults: {}, features: {} };
@@ -1212,6 +1519,15 @@ export default async function NomadWorksPlugin(input) {
   repoCfg = applyTeamConfigRules(repoCfg);
   scaffoldNomadworksReadmes(worktree);
   syncGeneratedPolicies(worktree, repoCfg);
+  if (repoCfg.sync?.auto_pull_on_start === true) {
+    try {
+      const syncRoot = resolveSyncRoot(worktree, repoCfg, pluginOptions, {});
+      if (fs.existsSync(path.join(syncRoot, ".git"))) runGitSyncCommand(syncRoot, ["pull", "--ff-only"]);
+      syncImport(worktree, repoCfg, pluginOptions, { overwrite: false });
+    } catch (e) {
+      console.error(`[NomadWorks] Auto sync pull/import failed for ${worktree}:`, e);
+    }
+  }
   const operatingTeamMode = getOperatingTeamMode(repoCfg);
 
   const startAndMonitorWorkflow = async (sessionId, pmaSessionId, initialText, taskPath = null) => {
@@ -1281,73 +1597,14 @@ export default async function NomadWorksPlugin(input) {
         if (requestedTeamMode !== "mini" && requestedTeamMode !== "full") {
           return "Error: team_mode must be either 'mini' or 'full'.";
         }
-
-        const cfgDir = nomadworksDir(context.worktree);
-        if (!fs.existsSync(cfgDir)) fs.mkdirSync(cfgDir, { recursive: true });
-
-        // Discover all agent IDs to enable them explicitly
-        const agentIds = fs.existsSync(BUNDLE_AGENTS_DIR) 
-          ? fs.readdirSync(BUNDLE_AGENTS_DIR).filter(f => f.endsWith(".md")).map(f => f.replace(".md", ""))
-          : [];
-
-        const nomadworksTmplPath = path.join(TEMPLATES_DIR, "nomadworks.yaml.template");
-        const codemapTmplPath = path.join(TEMPLATES_DIR, "codemap.yml.template");
-        if (!fs.existsSync(nomadworksTmplPath) || !fs.existsSync(codemapTmplPath)) {
-          return "Error: Initialization templates not found in plugin.";
+        let scaffolded;
+        try {
+          scaffolded = scaffoldRepository(context.worktree, requestedTeamMode);
+        } catch (e) {
+          return `Error: ${e.message}`;
         }
 
-        let nomadworksConfig = fs.readFileSync(nomadworksTmplPath, "utf8");
-        nomadworksConfig = nomadworksConfig.replace("{{teamMode}}", requestedTeamMode);
-        
-        // Append dynamically discovered agents to the template
-        let agentsSection = "";
-        for (const id of agentIds) {
-          const enabled = isAgentEnabledForTeamMode(id, requestedTeamMode) ? "true" : "false";
-          agentsSection += `  ${id}:\n    enabled: ${enabled}\n`;
-        }
-        nomadworksConfig = nomadworksConfig.replace("agents:", "agents:\n" + agentsSection);
-
-        let codemapConfig = fs.readFileSync(codemapTmplPath, "utf8");
-        codemapConfig = codemapConfig.replace("{{projectName}}", path.basename(context.worktree));
-
-        const cfgFilePath = path.join(cfgDir, "nomadworks.yaml");
-        const rootCodemapPath = path.join(context.worktree, "codemap.yml");
-
-        if (!fs.existsSync(cfgFilePath)) {
-          fs.writeFileSync(cfgFilePath, nomadworksConfig, "utf8");
-        }
-
-        if (!fs.existsSync(rootCodemapPath)) {
-          fs.writeFileSync(rootCodemapPath, codemapConfig, "utf8");
-        }
-
-        scaffoldNomadworksReadmes(context.worktree);
-
-        // Scaffold Task Registries
-        const tasksDir = path.join(context.worktree, "tasks");
-        const scrsDir = path.join(context.worktree, "docs", "scrs");
-        if (!fs.existsSync(tasksDir)) fs.mkdirSync(tasksDir, { recursive: true });
-        if (!fs.existsSync(scrsDir)) fs.mkdirSync(scrsDir, { recursive: true });
-
-        const currentPath = path.join(tasksDir, "current.md");
-        const donePath = path.join(tasksDir, "done.md");
-        const scrsCurrentPath = path.join(scrsDir, "current.md");
-        const scrsDonePath = path.join(scrsDir, "done.md");
-        
-        if (!fs.existsSync(currentPath)) {
-          fs.writeFileSync(currentPath, "# Current Tasks (Backlog)\n\n## 💬 Active Discussions\n- (None)\n\n## 🚀 Active\n- (None)\n\n## 📋 Todo\n- (None)\n\n## 🛑 Blocked\n- (None)\n", "utf8");
-        }
-        if (!fs.existsSync(donePath)) {
-          fs.writeFileSync(donePath, "# Completed Tasks (Registry)\n\n| Date | Task ID | SCR ID | Commit | Summary |\n| :--- | :--- | :--- | :--- | :--- |\n", "utf8");
-        }
-        if (!fs.existsSync(scrsCurrentPath)) {
-          fs.writeFileSync(scrsCurrentPath, "# Current Spec Change Requests (Backlog)\n\n## 🚀 Active/Review\n- (None)\n\n## 📋 Approved (Ready for Implementation)\n- (None)\n\n## 💡 Proposed\n- (None)\n", "utf8");
-        }
-        if (!fs.existsSync(scrsDonePath)) {
-          fs.writeFileSync(scrsDonePath, "# Implemented Spec Change Requests\n\n| Date | SCR ID | Title | Related Feature | Task ID |\n| :--- | :--- | :--- | :--- | :--- |\n", "utf8");
-        }
-
-        const initSummary = `NomadWorks initialized in '${requestedTeamMode}' team mode: .nomadworks/nomadworks.yaml, repo policy/agent folders, registries, and codemap.yml created.`;
+        const initSummary = `NomadWorks initialized in '${requestedTeamMode}' team mode. Created files: ${scaffolded.created.length ? scaffolded.created.join(", ") : "none (already present)"}.`;
 
         // Ensure OpenCode reloads config/agents after scaffolding changes.
         // Not all environments expose this API, so treat it as best-effort.
@@ -1656,6 +1913,79 @@ export default async function NomadWorksPlugin(input) {
         }
       }
     }),
+    nomadworks_sync_status: tool({
+      description: "Show global PAI and workspace sync status",
+      args: {
+        repo_path: tool.schema.string().describe("Optional sync Git repository path. Uses sync.repo_path, session_memory.repo_path, or plugin sync_repo_path.")
+      },
+      async execute(args, context) {
+        return JSON.stringify(syncStatus(context.worktree, repoCfg, pluginOptions, args), null, 2);
+      }
+    }),
+    nomadworks_sync_export: tool({
+      description: "Export configured global PAI and workspace memory scopes to the sync repository",
+      args: {
+        repo_path: tool.schema.string().describe("Optional sync Git repository path."),
+        scopes: tool.schema.string().describe("Optional scopes: global, workspace, or all. Defaults to global workspace."),
+        include_runtime: tool.schema.string().describe("Optional true/false for workspace raw runtime discussions."),
+        include_opencode_sessions: tool.schema.string().describe("Optional true/false for workspace native OpenCode session exports.")
+      },
+      async execute(args, context) {
+        try {
+          return JSON.stringify(syncExport(context.worktree, repoCfg, pluginOptions, args), null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
+      }
+    }),
+    nomadworks_sync_import: tool({
+      description: "Import configured global PAI and workspace memory scopes from the sync repository",
+      args: {
+        repo_path: tool.schema.string().describe("Optional sync Git repository path."),
+        scopes: tool.schema.string().describe("Optional scopes: global, workspace, or all. Defaults to global workspace."),
+        overwrite: tool.schema.string().describe("Optional true/false. Existing files are skipped unless true.")
+      },
+      async execute(args, context) {
+        try {
+          return JSON.stringify(syncImport(context.worktree, repoCfg, pluginOptions, args), null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
+      }
+    }),
+    nomadworks_sync_pull: tool({
+      description: "Run git pull in the configured sync repository",
+      args: {
+        repo_path: tool.schema.string().describe("Optional sync Git repository path.")
+      },
+      async execute(args, context) {
+        try {
+          const root = resolveSyncRoot(context.worktree, repoCfg, pluginOptions, args);
+          return JSON.stringify({ sync_root: root, pull: runGitSyncCommand(root, ["pull", "--ff-only"]) }, null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
+      }
+    }),
+    nomadworks_sync_push: tool({
+      description: "Commit and push the configured sync repository",
+      args: {
+        repo_path: tool.schema.string().describe("Optional sync Git repository path."),
+        message: tool.schema.string().describe("Optional commit message. Defaults to 'sync nomadworks memory'.")
+      },
+      async execute(args, context) {
+        try {
+          const root = resolveSyncRoot(context.worktree, repoCfg, pluginOptions, args);
+          const message = typeof args.message === "string" && args.message.trim() ? args.message.trim() : "sync nomadworks memory";
+          const add = runGitSyncCommand(root, ["add", "."]);
+          const commit = runGitSyncCommand(root, ["commit", "-m", message]);
+          const push = commit.status === 0 ? runGitSyncCommand(root, ["push"]) : { status: commit.status, stdout: "", stderr: "commit skipped or failed" };
+          return JSON.stringify({ sync_root: root, add, commit, push }, null, 2);
+        } catch (e) {
+          return `FAIL: ${e.message}`;
+        }
+      }
+    }),
      nomadflow_run_workflow: tool({
       description: "Start a workflow_runner session for a complex task",
       args: {
@@ -1865,7 +2195,7 @@ export default async function NomadWorksPlugin(input) {
           finalPrompt = `${finalPrompt}\n\n# Repository-Specific ${id} Additions\n\n${additionFragment}`;
         }
 
-        const paiContextFragment = buildPaiContextFragment(id, worktree, repoCfg);
+        const paiContextFragment = buildPaiContextFragment(id, worktree, repoCfg, pluginOptions);
         if (paiContextFragment) {
           finalPrompt = `${finalPrompt}\n\n${paiContextFragment}`;
         }

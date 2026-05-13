@@ -2,7 +2,29 @@
 
 NomadWorks reads repository-local configuration from `.nomadworks/nomadworks.yaml`.
 
-This file is typically created during the PMA-led repository setup flow.
+This file is typically created during PMA-led setup or by global auto-onboarding when the plugin is configured with `onboarding: "auto"`.
+
+## Global plugin options
+
+NomadWorks can be configured globally in OpenCode with plugin options:
+
+```json
+{
+  "plugin": [["@neuralnomads/nomadworks", {
+    "onboarding": "auto",
+    "default_team_mode": "full",
+    "auto_init_git_repos_only": true,
+    "pai_root": "~/.config/nomadworks/pai",
+    "sync_repo_path": "~/nomadworks-memory"
+  }]]
+}
+```
+
+- `onboarding`: `off`, `suggest`, or `auto`. `auto` creates missing repo scaffolding without asking PMA.
+- `default_team_mode`: `mini` or `full` for auto-created repo config.
+- `auto_init_git_repos_only`: defaults to true; set false to allow auto-init outside Git repositories.
+- `pai_root`: global PAI root shared across repositories.
+- `sync_repo_path`: default sync repository for global PAI and workspace memory.
 
 ## Minimal config
 
@@ -120,7 +142,7 @@ Create `.nomadworks/agents/<agent>.md` to:
 - `features.keep_builtin_agents`: when `true`, NomadWorks will not disable agents that OpenCode already registered, including built-in agents such as `build`, `plan`, `general`, and `explore`. NomadWorks will still set `product_manager` as the default agent.
 - `features.drive_to_done`: when `true`, PMA may explicitly keep a task lifecycle moving until `DONE`, `HARD BLOCKER`, or `CYCLE LIMIT` using the existing task/evidence workflow.
 - `features.session_memory`: when `true`, enables portable workflow memory export/import tools.
-- `features.pai_context`: when `true`, injects selected `.nomadworks/pai/USER` files into configured agent prompts.
+- `features.pai_context`: when `true`, injects selected global and workspace PAI user files into configured agent prompts.
 
 ## Session memory
 
@@ -134,6 +156,11 @@ session_memory:
   include_pai_user: false
   include_opencode_sessions: false
   opencode_command: opencode
+
+sync:
+  repo_path: ../nomadworks-memory
+  auto_pull_on_start: false
+  auto_push_on_stop: false
 ```
 
 `nomadworks_memory_export` writes workflow session summaries, task registries, SCR registries, and `.nomadworks/pai/MEMORY/` into a Git-friendly exchange directory. Raw runtime transcripts are excluded unless `include_runtime` is true. PAI user context is excluded unless `include_pai_user` is true.
@@ -147,6 +174,12 @@ features:
   pai_context: true
 
 pai:
+  global:
+    enabled: true
+    sync: true
+  workspace:
+    enabled: true
+    sync: true
   context_files:
     - USER/ABOUTME.md
     - USER/TELOS.md
@@ -157,4 +190,13 @@ pai:
     - tech_lead
 ```
 
-When enabled, NomadWorks appends the selected `.nomadworks/pai/USER/` files to configured agent prompts as optional steering context. PAI context does not override repository truth, SCRs, task files, evidence, docs, or CodeMaps.
+When enabled, NomadWorks appends selected global PAI files first, then selected workspace PAI files. Global PAI lives outside the repository and carries durable personal context; workspace PAI lives under `.nomadworks/pai/` and carries project-specific memory. Neither overrides repository truth, SCRs, task files, evidence, docs, or CodeMaps.
+
+## Sync scopes
+
+`nomadworks_sync_export` and `nomadworks_sync_import` manage two scopes by default:
+
+- `global`: global PAI under `global-pai/` in the sync repository.
+- `workspace`: repo-specific NomadWorks memory under `workspaces/<repo-id>/`.
+
+Use `scopes: global`, `scopes: workspace`, or `scopes: all` to control what moves. Imports skip existing files unless `overwrite: true` is provided.

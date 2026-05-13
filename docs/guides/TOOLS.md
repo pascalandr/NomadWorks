@@ -163,6 +163,53 @@ Imports portable workflow memory from the configured exchange directory.
 - Requires `features.session_memory: true`.
 - Imports only files listed in the export manifest and only under approved NomadWorks memory/task/SCR paths.
 
+## `nomadworks_sync_status`
+
+Shows sync repository status for global PAI and the current workspace.
+
+### Arguments
+
+- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
+
+## `nomadworks_sync_export`
+
+Exports selected sync scopes to the sync repository.
+
+### Arguments
+
+- `repo_path`: optional sync Git repository path.
+- `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
+- `include_runtime`: optional `true` or `false` for workspace raw runtime discussions.
+- `include_opencode_sessions`: optional `true` or `false` for workspace native OpenCode session exports.
+
+### Notes
+
+- `global` writes global PAI to `global-pai/`.
+- `workspace` writes repo memory to `workspaces/<repo-id>/`.
+
+## `nomadworks_sync_import`
+
+Imports selected sync scopes from the sync repository.
+
+### Arguments
+
+- `repo_path`: optional sync Git repository path.
+- `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
+- `overwrite`: optional `true` or `false`. Existing files are skipped unless true.
+
+## `nomadworks_sync_pull`
+
+Runs `git pull --ff-only` in the configured sync repository.
+
+## `nomadworks_sync_push`
+
+Runs `git add .`, `git commit`, and `git push` in the configured sync repository.
+
+### Arguments
+
+- `repo_path`: optional sync Git repository path.
+- `message`: optional commit message. Defaults to `sync nomadworks memory`.
+
 ## `nomadflow_run_workflow`
 
 Starts a `workflow_runner` session for a complex task.
