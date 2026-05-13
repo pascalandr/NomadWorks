@@ -120,18 +120,18 @@ Files matching common secret/token/private-key patterns are skipped and listed i
 
 ## `nomadworks_session_export`
 
-Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the memory exchange directory.
+Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the workspace sync directory. If no `session_ids` are provided, it exports the current OpenCode session.
 
 ### Arguments
 
-- `session_ids`: one or more OpenCode session IDs, separated by commas or whitespace.
-- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `session_ids`: optional OpenCode session IDs, separated by commas or whitespace. Uses the current session when empty.
+- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
 - `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
 
 ### Notes
 
 - Requires `features.session_memory: true`.
-- Generated files live under `.nomadworks/memory/opencode-sessions/` inside the memory exchange directory.
+- Generated files live under `workspaces/<repo-id>/.nomadworks/memory/opencode-sessions/` inside the sync repository.
 - Run `nomadworks_session_import` on another machine to import them with the native `opencode import <file>` command.
 
 ## `nomadworks_session_import`
@@ -141,7 +141,7 @@ Imports selected OpenCode sessions from native `opencode export` JSON files in t
 ### Arguments
 
 - `session_ids`: optional session IDs to import. Imports all exported OpenCode sessions in the manifest when empty.
-- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
+- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
 - `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
 
 ### Notes
@@ -196,6 +196,8 @@ Imports selected sync scopes from the sync repository.
 - `repo_path`: optional sync Git repository path.
 - `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
 - `overwrite`: optional `true` or `false`. Existing files are skipped unless true.
+
+When importing the `workspace` scope, all native OpenCode session exports listed in the workspace manifest are imported with `opencode import <file>`.
 
 ## `nomadworks_sync_pull`
 
