@@ -171,6 +171,17 @@ function resolveWorkspaceExchangeRoot(worktree, repoCfg, options = {}, args = {}
   return workspaceSyncRoot(resolveSyncRoot(worktree, repoCfg, options, args), worktree);
 }
 
+function shouldScaffoldPaiOnLoad(repoCfg, options = {}) {
+  return repoCfg.features?.pai_context === true
+    || repoCfg.features?.session_memory === true
+    || repoCfg.sync?.auto_pull_on_start === true
+    || Boolean(repoCfg.pai?.root)
+    || Boolean(repoCfg.sync?.repo_path)
+    || Boolean(repoCfg.session_memory?.repo_path)
+    || Boolean(options.pai_root)
+    || Boolean(options.sync_repo_path);
+}
+
 function isPathInside(parentPath, childPath) {
   const relativePath = path.relative(parentPath, childPath);
   return relativePath === "" || (!relativePath.startsWith("..") && !path.isAbsolute(relativePath));
@@ -312,7 +323,15 @@ function importSessionMemory(worktree, repoCfg, args = {}) {
   const skipped = [];
 
   for (const relativeFile of manifest.files || []) {
-    const normalizedRelativeFile = relativeFile.replace(/\\/g, "/");
+    const manifestFile = String(relativeFile);
+    const slashRelativeFile = manifestFile.replace(/\\/g, "/");
+    const normalizedRelativeFile = path.posix.normalize(slashRelativeFile);
+    const hasTraversal = slashRelativeFile.split("/").includes("..");
+    if (path.isAbsolute(manifestFile) || path.isAbsolute(slashRelativeFile) || hasTraversal || normalizedRelativeFile === ".") {
+      skipped.push({ file: slashRelativeFile, reason: "invalid path" });
+      continue;
+    }
+
     const isAllowed = [...allowedSources].some(allowed => normalizedRelativeFile === allowed || normalizedRelativeFile.startsWith(`${allowed}/`));
     if (!isAllowed) {
       skipped.push({ file: normalizedRelativeFile, reason: "not allowed" });
@@ -1570,9 +1589,11 @@ export default async function NomadWorksPlugin(input) {
     }
   }
   repoCfg = applyTeamConfigRules(repoCfg);
-  const paiRoot = resolveSyncRoot(worktree, repoCfg, pluginOptions, {});
-  scaffoldGlobalPai({ ...pluginOptions, pai_root: paiRoot });
-  scaffoldWorkspacePai(paiRoot, worktree);
+  if (shouldScaffoldPaiOnLoad(repoCfg, pluginOptions)) {
+    const paiRoot = resolveSyncRoot(worktree, repoCfg, pluginOptions, {});
+    scaffoldGlobalPai({ ...pluginOptions, pai_root: paiRoot });
+    scaffoldWorkspacePai(paiRoot, worktree);
+  }
   scaffoldNomadworksReadmes(worktree);
   syncGeneratedPolicies(worktree, repoCfg);
   if (repoCfg.sync?.auto_pull_on_start === true) {
