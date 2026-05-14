@@ -34,8 +34,8 @@ Auto-onboarding example:
     "onboarding": "auto",
     "default_team_mode": "full",
     "auto_init_git_repos_only": true,
-    "pai_root": "~/.config/nomadworks/pai",
-    "sync_repo_path": "~/nomadworks-memory"
+    "pai_root": "~/nomadworks-pai",
+    "sync_repo_path": "~/nomadworks-pai"
   }]]
 }
 ```

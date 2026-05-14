@@ -96,7 +96,7 @@ function globalNomadworksDir(options = {}) {
 }
 
 function globalPaiDir(options = {}) {
-  return path.resolve(expandHome(options.pai_root || path.join(globalNomadworksDir(options), "pai")));
+  return path.resolve(expandHome(options.pai_root || options.sync_repo_path || path.join(globalNomadworksDir(options), "pai")));
 }
 
 function globalPaiUserDir(options = {}) {
@@ -112,7 +112,19 @@ function globalPaiLearningsDir(options = {}) {
 }
 
 function workspaceSyncRoot(syncRoot, worktree) {
-  return path.join(syncRoot, "workspaces", memoryRepoId(worktree));
+  return path.join(syncRoot, "WORKSPACES", memoryRepoId(worktree));
+}
+
+function workspacePaiDirFromRoot(paiRoot, worktree) {
+  return path.join(paiRoot, "WORKSPACES", memoryRepoId(worktree));
+}
+
+function workspacePaiMemoryDirFromRoot(paiRoot, worktree) {
+  return path.join(workspacePaiDirFromRoot(paiRoot, worktree), "MEMORY");
+}
+
+function workspacePaiSessionsDirFromRoot(paiRoot, worktree) {
+  return path.join(workspacePaiDirFromRoot(paiRoot, worktree), "SESSIONS");
 }
 
 function legacyRepoAgentsDir(worktree) {
@@ -147,7 +159,7 @@ function resolveMemoryExchangeRoot(worktree, repoCfg, args = {}) {
 function resolveSyncRoot(worktree, repoCfg, options = {}, args = {}) {
   const configuredPath = typeof args.repo_path === "string" && args.repo_path.trim()
     ? args.repo_path.trim()
-    : repoCfg.sync?.repo_path || repoCfg.session_memory?.repo_path || options.sync_repo_path;
+    : repoCfg.pai?.root || repoCfg.sync?.repo_path || repoCfg.session_memory?.repo_path || options.pai_root || options.sync_repo_path;
   if (!configuredPath) return path.join(sessionMemoryDir(worktree), "sync");
   const expandedPath = expandHome(configuredPath);
   return path.isAbsolute(expandedPath)
@@ -349,7 +361,7 @@ function parseSessionIds(value) {
 
 function sessionTranscriptRelativePath(sessionId) {
   const safeId = sessionId.replace(/[^a-zA-Z0-9._-]+/g, "-").slice(0, 120) || "session";
-  return path.join(".nomadworks", "memory", "opencode-sessions", `${safeId}.json`);
+  return path.join("SESSIONS", `${safeId}.json`);
 }
 
 function opencodeCommand(repoCfg, args = {}) {
@@ -478,44 +490,25 @@ function normalizeSyncScopes(value) {
   return normalized.split(/[\s,]+/).filter(Boolean);
 }
 
-function copyTree(sourceRoot, targetRoot, options = {}) {
-  const copied = [];
-  const skipped = [];
-  if (!fs.existsSync(sourceRoot)) return { copied, skipped };
-  if (!fs.existsSync(targetRoot)) fs.mkdirSync(targetRoot, { recursive: true });
-
-  const walk = (sourcePath) => {
-    const stat = fs.statSync(sourcePath);
+function listRelativeFiles(rootPath) {
+  const files = [];
+  if (!fs.existsSync(rootPath)) return files;
+  const walk = (currentPath) => {
+    if (path.basename(currentPath) === ".git") return;
+    const stat = fs.statSync(currentPath);
     if (stat.isDirectory()) {
-      for (const entry of fs.readdirSync(sourcePath)) walk(path.join(sourcePath, entry));
+      for (const entry of fs.readdirSync(currentPath)) walk(path.join(currentPath, entry));
       return;
     }
-    if (!stat.isFile()) return;
-
-    const relativePath = path.relative(sourceRoot, sourcePath).replace(/\\/g, "/");
-    if (options.skipFiles?.includes(relativePath)) return;
-    const targetPath = path.join(targetRoot, relativePath);
-    if (hasSensitiveMemoryContent(sourcePath)) {
-      skipped.push({ file: relativePath, reason: "sensitive" });
-      return;
-    }
-    if (fs.existsSync(targetPath) && !options.overwrite) {
-      skipped.push({ file: relativePath, reason: "exists" });
-      return;
-    }
-    const targetDir = path.dirname(targetPath);
-    if (!fs.existsSync(targetDir)) fs.mkdirSync(targetDir, { recursive: true });
-    fs.copyFileSync(sourcePath, targetPath);
-    copied.push(relativePath);
+    if (stat.isFile()) files.push(path.relative(rootPath, currentPath).replace(/\\/g, "/"));
   };
-
-  walk(sourceRoot);
-  return { copied, skipped };
+  walk(rootPath);
+  return files.filter(file => file !== SYNC_MANIFEST).sort();
 }
 
 function syncStatus(worktree, repoCfg, options, args = {}) {
   const root = resolveSyncRoot(worktree, repoCfg, options, args);
-  const globalManifestPath = path.join(root, "global-pai", SYNC_MANIFEST);
+  const globalManifestPath = path.join(root, SYNC_MANIFEST);
   const workspaceManifestPath = path.join(workspaceSyncRoot(root, worktree), SYNC_MANIFEST);
   const readManifest = (filePath) => {
     if (!fs.existsSync(filePath)) return null;
@@ -526,8 +519,7 @@ function syncStatus(worktree, repoCfg, options, args = {}) {
     }
   };
   return {
-    sync_root: root,
-    global_pai_root: globalPaiDir(options),
+    pai_root: root,
     workspace_root: workspaceSyncRoot(root, worktree),
     global_manifest: readManifest(globalManifestPath),
     workspace_manifest: readManifest(workspaceManifestPath)
@@ -537,30 +529,38 @@ function syncStatus(worktree, repoCfg, options, args = {}) {
 function syncExport(worktree, repoCfg, options, args = {}) {
   const root = resolveSyncRoot(worktree, repoCfg, options, args);
   const scopes = normalizeSyncScopes(args.scopes);
-  const result = { sync_root: root, exported: {}, skipped: {} };
+  const result = { pai_root: root, exported: {}, skipped: {} };
   if (!fs.existsSync(root)) fs.mkdirSync(root, { recursive: true });
 
   if (scopes.includes("global")) {
-    scaffoldGlobalPai(options);
-    const targetRoot = path.join(root, "global-pai");
-    if (fs.existsSync(targetRoot)) fs.rmSync(targetRoot, { recursive: true, force: true });
-    const copied = copyTree(globalPaiDir(options), targetRoot, { overwrite: true });
+    scaffoldGlobalPai({ ...options, pai_root: root });
     const manifest = {
       version: 1,
-      scope: "global-pai",
+      scope: "global-pai-root",
       exported_at: new Date().toISOString(),
-      files: copied.copied,
-      skipped_files: copied.skipped
+      files: listRelativeFiles(root).filter(file => !file.startsWith("WORKSPACES/"))
     };
-    fs.writeFileSync(path.join(targetRoot, SYNC_MANIFEST), JSON.stringify(manifest, null, 2), "utf8");
-    result.exported.global = copied.copied.length;
-    result.skipped.global = copied.skipped;
+    fs.writeFileSync(path.join(root, SYNC_MANIFEST), JSON.stringify(manifest, null, 2), "utf8");
+    result.exported.global = manifest.files.length;
+    result.skipped.global = [];
   }
 
   if (scopes.includes("workspace")) {
-    const exported = exportSessionMemory(worktree, repoCfg, { ...args, repo_path: path.join(root, "workspaces") });
-    result.exported.workspace = exported.manifest.files.length;
-    result.skipped.workspace = exported.manifest.skipped_sensitive_files;
+    const workspaceRoot = workspaceSyncRoot(root, worktree);
+    scaffoldWorkspacePai(root, worktree);
+    const manifest = readManifest(path.join(workspaceRoot, SYNC_MANIFEST), {
+      version: 1,
+      scope: "workspace-pai",
+      repository: path.basename(worktree),
+      repository_id: memoryRepoId(worktree),
+      files: [],
+      opencode_sessions: []
+    });
+    manifest.exported_at = new Date().toISOString();
+    manifest.files = listRelativeFiles(workspaceRoot);
+    fs.writeFileSync(path.join(workspaceRoot, SYNC_MANIFEST), JSON.stringify(manifest, null, 2), "utf8");
+    result.exported.workspace = manifest.files.length;
+    result.skipped.workspace = [];
   }
 
   return result;
@@ -569,20 +569,18 @@ function syncExport(worktree, repoCfg, options, args = {}) {
 function syncImport(worktree, repoCfg, options, args = {}) {
   const root = resolveSyncRoot(worktree, repoCfg, options, args);
   const scopes = normalizeSyncScopes(args.scopes);
-  const overwrite = asBoolean(args.overwrite, false);
-  const result = { sync_root: root, imported: {}, skipped: {} };
+  const result = { pai_root: root, imported: {}, skipped: {} };
 
   if (scopes.includes("global")) {
-    const sourceRoot = path.join(root, "global-pai");
-    const copied = copyTree(sourceRoot, globalPaiDir(options), { overwrite, skipFiles: [SYNC_MANIFEST] });
-    result.imported.global = copied.copied.length;
-    result.skipped.global = copied.skipped;
+    scaffoldGlobalPai({ ...options, pai_root: root });
+    result.imported.global = 0;
+    result.skipped.global = [];
   }
 
   if (scopes.includes("workspace")) {
-    const imported = importSessionMemory(worktree, repoCfg, { ...args, repo_path: path.join(root, "workspaces"), overwrite });
-    result.imported.workspace = imported.imported.length;
-    result.skipped.workspace = imported.skipped;
+    scaffoldWorkspacePai(root, worktree);
+    result.imported.workspace = 0;
+    result.skipped.workspace = [];
     try {
       const sessions = importOpenCodeSessions(worktree, repoCfg, options, { ...args, repo_path: root });
       result.imported.opencode_sessions = sessions.imported.length;
@@ -606,8 +604,12 @@ function runGitSyncCommand(syncRoot, args) {
 function resolvePaiContextFiles(worktree, repoCfg, options = {}) {
   if (repoCfg.features?.pai_context !== true) return [];
   const configuredFiles = Array.isArray(repoCfg.pai?.context_files) ? repoCfg.pai.context_files : [];
+  const workspaceFiles = Array.isArray(repoCfg.pai?.workspace?.context_files)
+    ? repoCfg.pai.workspace.context_files
+    : ["MEMORY/PROJECT.md", "MEMORY/DECISIONS.md", "MEMORY/NOTES.md"];
   const includeGlobal = repoCfg.pai?.global?.enabled !== false && options.pai_global !== false;
   const includeWorkspace = repoCfg.pai?.workspace?.enabled !== false;
+  const paiRoot = resolveSyncRoot(worktree, repoCfg, options, {});
   const files = [];
 
   if (includeGlobal) {
@@ -616,19 +618,20 @@ function resolvePaiContextFiles(worktree, repoCfg, options = {}) {
       .map(file => file.trim())
       .map(relativeFile => {
         const normalized = relativeFile.replace(/^[\\/]+/, "");
-        const absolutePath = path.join(globalPaiDir(options), normalized);
-        return { relativePath: path.join("global-pai", normalized).replace(/\\/g, "/"), absolutePath, root: globalPaiDir(options) };
+        const absolutePath = path.join(paiRoot, normalized);
+        return { relativePath: path.join("PAI", normalized).replace(/\\/g, "/"), absolutePath, root: paiRoot };
       }));
   }
 
   if (includeWorkspace) {
-    files.push(...configuredFiles
+    files.push(...workspaceFiles
     .filter(file => typeof file === "string" && file.trim())
     .map(file => file.trim())
     .map(relativeFile => {
       const normalized = relativeFile.replace(/^[\\/]+/, "");
-      const absolutePath = path.join(paiDir(worktree), normalized);
-      return { relativePath: path.join(".nomadworks", "pai", normalized).replace(/\\/g, "/"), absolutePath, root: paiDir(worktree) };
+      const workspaceRoot = workspacePaiDirFromRoot(paiRoot, worktree);
+      const absolutePath = path.join(workspaceRoot, normalized);
+      return { relativePath: path.join("WORKSPACES", memoryRepoId(worktree), normalized).replace(/\\/g, "/"), absolutePath, root: workspaceRoot };
     }));
   }
 
@@ -685,6 +688,30 @@ function scaffoldGlobalPai(options = {}) {
     "# Global PAI Learnings",
     "",
     "Reusable lessons, preferences, and improvement notes learned across sessions.",
+    ""
+  ].join("\n"));
+}
+
+function scaffoldWorkspacePai(paiRoot, worktree) {
+  const workspaceRoot = workspacePaiDirFromRoot(paiRoot, worktree);
+  ensureReadmeFile(workspaceRoot, [
+    `# Workspace PAI: ${path.basename(worktree)}`,
+    "",
+    "Project-specific AI memory stored outside the project repository.",
+    "",
+    "Repository truth still lives in the project repo; this folder is auxiliary AI memory.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(workspacePaiMemoryDirFromRoot(paiRoot, worktree), [
+    "# Workspace Memory",
+    "",
+    "Durable project-specific learnings, decisions, and context for NomadWorks agents.",
+    ""
+  ].join("\n"));
+  ensureReadmeFile(workspacePaiSessionsDirFromRoot(paiRoot, worktree), [
+    "# OpenCode Sessions",
+    "",
+    "Native `opencode export` JSON files for sessions related to this workspace.",
     ""
   ].join("\n"));
 }
@@ -1522,8 +1549,6 @@ export default async function NomadWorksPlugin(input) {
   const onboardingMode = normalizeOnboarding(pluginOptions.onboarding ?? pluginOptions.auto_init);
   const defaultTeamMode = normalizeTeamMode(pluginOptions.default_team_mode || pluginOptions.team_mode || "full");
 
-  scaffoldGlobalPai(pluginOptions);
-
   if (!fs.existsSync(configPath) && onboardingMode === "auto") {
     const gitOnly = pluginOptions.auto_init_git_repos_only !== false;
     if (!gitOnly || hasGitRepository(worktree)) {
@@ -1545,6 +1570,9 @@ export default async function NomadWorksPlugin(input) {
     }
   }
   repoCfg = applyTeamConfigRules(repoCfg);
+  const paiRoot = resolveSyncRoot(worktree, repoCfg, pluginOptions, {});
+  scaffoldGlobalPai({ ...pluginOptions, pai_root: paiRoot });
+  scaffoldWorkspacePai(paiRoot, worktree);
   scaffoldNomadworksReadmes(worktree);
   syncGeneratedPolicies(worktree, repoCfg);
   if (repoCfg.sync?.auto_pull_on_start === true) {
@@ -1835,7 +1863,7 @@ export default async function NomadWorksPlugin(input) {
       }
     }),
     nomadworks_memory_status: tool({
-      description: "Show portable NomadWorks session and PAI memory exchange status",
+      description: "Show legacy portable NomadWorks memory exchange status",
       args: {
         repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty.")
       },
@@ -1872,7 +1900,7 @@ export default async function NomadWorksPlugin(input) {
       }
     }),
     nomadworks_session_export: tool({
-      description: "Export selected OpenCode sessions with the native opencode export command into the memory exchange directory",
+      description: "Export selected OpenCode sessions with the native opencode export command into the workspace PAI sessions directory",
       args: {
         session_ids: tool.schema.string().describe("Optional OpenCode session IDs, separated by commas or whitespace. Uses the current session when empty."),
         repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
@@ -1897,7 +1925,7 @@ export default async function NomadWorksPlugin(input) {
       }
     }),
     nomadworks_session_import: tool({
-      description: "Import selected OpenCode sessions from native opencode export JSON files in the memory exchange directory",
+      description: "Import selected OpenCode sessions from native opencode export JSON files in the workspace PAI sessions directory",
       args: {
         session_ids: tool.schema.string().describe("Optional session IDs to import. Imports all exported OpenCode sessions in the manifest when empty."),
         repo_path: tool.schema.string().describe("Optional memory Git repository path. Uses session_memory.repo_path when empty."),
@@ -1952,12 +1980,12 @@ export default async function NomadWorksPlugin(input) {
       }
     }),
     nomadworks_sync_export: tool({
-      description: "Export configured global PAI and workspace memory scopes to the sync repository",
+      description: "Update manifests for configured global PAI and workspace scopes in the PAI repository",
       args: {
         repo_path: tool.schema.string().describe("Optional sync Git repository path."),
         scopes: tool.schema.string().describe("Optional scopes: global, workspace, or all. Defaults to global workspace."),
-        include_runtime: tool.schema.string().describe("Optional true/false for workspace raw runtime discussions."),
-        include_opencode_sessions: tool.schema.string().describe("Optional true/false for workspace native OpenCode session exports.")
+        include_runtime: tool.schema.string().describe("Legacy true/false argument. Durable PAI memory is stored directly in the PAI repository."),
+        include_opencode_sessions: tool.schema.string().describe("Legacy true/false argument. Native OpenCode sessions are tracked from the workspace PAI sessions directory.")
       },
       async execute(args, context) {
         try {
@@ -1968,7 +1996,7 @@ export default async function NomadWorksPlugin(input) {
       }
     }),
     nomadworks_sync_import: tool({
-      description: "Import configured global PAI and workspace memory scopes from the sync repository",
+      description: "Scaffold configured PAI scopes and import workspace OpenCode session exports from the PAI repository",
       args: {
         repo_path: tool.schema.string().describe("Optional sync Git repository path."),
         scopes: tool.schema.string().describe("Optional scopes: global, workspace, or all. Defaults to global workspace."),

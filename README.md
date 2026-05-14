@@ -25,8 +25,8 @@ Optional auto-onboarding:
   "plugin": [["@neuralnomads/nomadworks", {
     "onboarding": "auto",
     "default_team_mode": "full",
-    "pai_root": "~/.config/nomadworks/pai",
-    "sync_repo_path": "~/nomadworks-memory"
+    "pai_root": "~/nomadworks-pai",
+    "sync_repo_path": "~/nomadworks-pai"
   }]]
 }
 ```

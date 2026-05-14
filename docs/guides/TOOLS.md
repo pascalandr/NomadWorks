@@ -97,7 +97,7 @@ Shows the configured portable memory exchange path and the latest export manifes
 
 ## `nomadworks_memory_export`
 
-Exports portable workflow memory to the configured exchange directory.
+Exports legacy portable workflow memory to the configured exchange directory.
 
 ### Arguments
 
@@ -118,9 +118,11 @@ Exports portable workflow memory to the configured exchange directory.
 
 Files matching common secret/token/private-key patterns are skipped and listed in the export result.
 
+The recommended durable PAI model is the Git-managed PAI root used by the sync tools, not copying durable PAI memory back and forth through this legacy export.
+
 ## `nomadworks_session_export`
 
-Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the workspace sync directory. If no `session_ids` are provided, it exports the current OpenCode session.
+Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the workspace area of the Git-managed PAI root. If no `session_ids` are provided, it exports the current OpenCode session.
 
 ### Arguments
 
@@ -131,7 +133,7 @@ Exports selected OpenCode sessions with the native `opencode export <sessionID>`
 ### Notes
 
 - Requires `features.session_memory: true`.
-- Generated files live under `workspaces/<repo-id>/.nomadworks/memory/opencode-sessions/` inside the sync repository.
+- Generated files live under `WORKSPACES/<repo-id>/SESSIONS/` inside the PAI repository.
 - Run `nomadworks_session_import` on another machine to import them with the native `opencode import <file>` command.
 
 ## `nomadworks_session_import`
@@ -173,23 +175,23 @@ Shows sync repository status for global PAI and the current workspace.
 
 ## `nomadworks_sync_export`
 
-Exports selected sync scopes to the sync repository.
+Updates manifests for selected scopes in the Git-managed PAI repository.
 
 ### Arguments
 
 - `repo_path`: optional sync Git repository path.
 - `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
-- `include_runtime`: optional `true` or `false` for workspace raw runtime discussions.
-- `include_opencode_sessions`: optional `true` or `false` for workspace native OpenCode session exports.
+- `include_runtime`: legacy argument; durable PAI memory is stored directly in the PAI repository.
+- `include_opencode_sessions`: legacy argument; native OpenCode session exports are tracked from `WORKSPACES/<repo-id>/SESSIONS/`.
 
 ### Notes
 
-- `global` writes global PAI to `global-pai/`.
-- `workspace` writes repo memory to `workspaces/<repo-id>/`.
+- `global` records files under `USER/`, `MEMORY/`, and `LEARNINGS/`.
+- `workspace` records files under `WORKSPACES/<repo-id>/`.
 
 ## `nomadworks_sync_import`
 
-Imports selected sync scopes from the sync repository.
+Scaffolds selected PAI scopes and imports native OpenCode session exports listed in the workspace manifest.
 
 ### Arguments
 

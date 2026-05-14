@@ -14,8 +14,8 @@ NomadWorks can be configured globally in OpenCode with plugin options:
     "onboarding": "auto",
     "default_team_mode": "full",
     "auto_init_git_repos_only": true,
-    "pai_root": "~/.config/nomadworks/pai",
-    "sync_repo_path": "~/nomadworks-memory"
+    "pai_root": "~/nomadworks-pai",
+    "sync_repo_path": "~/nomadworks-pai"
   }]]
 }
 ```
@@ -23,8 +23,8 @@ NomadWorks can be configured globally in OpenCode with plugin options:
 - `onboarding`: `off`, `suggest`, or `auto`. `auto` creates missing repo scaffolding without asking PMA.
 - `default_team_mode`: `mini` or `full` for auto-created repo config.
 - `auto_init_git_repos_only`: defaults to true; set false to allow auto-init outside Git repositories.
-- `pai_root`: global PAI root shared across repositories.
-- `sync_repo_path`: default sync repository for global PAI and workspace memory.
+- `pai_root`: Git-managed PAI root shared across repositories.
+- `sync_repo_path`: defaults Git operations to the same PAI root.
 
 ## Minimal config
 
@@ -151,19 +151,18 @@ features:
   session_memory: true
 
 session_memory:
-  repo_path: ../nomadworks-memory
+  repo_path: ../nomadworks-pai
   include_runtime: false
   include_pai_user: false
   include_opencode_sessions: false
   opencode_command: opencode
 
 sync:
-  repo_path: ../nomadworks-memory
+  repo_path: ../nomadworks-pai
   auto_pull_on_start: false
-  auto_push_on_stop: false
 ```
 
-`nomadworks_memory_export` writes workflow session summaries, task registries, SCR registries, and `.nomadworks/pai/MEMORY/` into a Git-friendly exchange directory. Raw runtime transcripts are excluded unless `include_runtime` is true. PAI user context is excluded unless `include_pai_user` is true.
+`nomadworks_memory_export` remains available for legacy portable workflow exports. The recommended PAI model is to store durable global and workspace memory directly in the Git-managed PAI root, not to copy it between the project and a staging directory.
 
 Use `nomadworks_session_export` to export the current OpenCode session, or pass explicit session IDs to export selected sessions using native `opencode export <sessionID>` JSON. Use `nomadworks_session_import` on another machine to import those files with native `opencode import <file>`. `nomadworks_sync_import` also imports all exported OpenCode sessions listed in the workspace manifest after `nomadworks_sync_pull`.
 
@@ -174,12 +173,17 @@ features:
   pai_context: true
 
 pai:
+  root: ../nomadworks-pai
   global:
     enabled: true
     sync: true
   workspace:
     enabled: true
     sync: true
+    context_files:
+      - MEMORY/PROJECT.md
+      - MEMORY/DECISIONS.md
+      - MEMORY/NOTES.md
   context_files:
     - USER/ABOUTME.md
     - USER/TELOS.md
@@ -190,13 +194,13 @@ pai:
     - tech_lead
 ```
 
-When enabled, NomadWorks appends selected global PAI files first, then selected workspace PAI files. Global PAI lives outside the repository and carries durable personal context; workspace PAI lives under `.nomadworks/pai/` and carries project-specific memory. Neither overrides repository truth, SCRs, task files, evidence, docs, or CodeMaps.
+When enabled, NomadWorks appends selected global PAI files first, then selected workspace PAI files. Both live in the Git-managed PAI root, outside the project repository. Global PAI uses `USER/`, `MEMORY/`, and `LEARNINGS/`; workspace PAI uses `WORKSPACES/<repo-id>/`. Neither overrides repository truth, SCRs, task files, evidence, docs, or CodeMaps.
 
 ## Sync scopes
 
-`nomadworks_sync_export` and `nomadworks_sync_import` manage two scopes by default:
+`nomadworks_sync_export` updates manifests for the Git-managed PAI root. `nomadworks_sync_import` scaffolds missing PAI folders and imports native OpenCode session JSON files listed in the workspace manifest.
 
-- `global`: global PAI under `global-pai/` in the sync repository.
-- `workspace`: repo-specific NomadWorks memory under `workspaces/<repo-id>/`.
+- `global`: global PAI under `USER/`, `MEMORY/`, and `LEARNINGS/`.
+- `workspace`: repo-specific PAI under `WORKSPACES/<repo-id>/`.
 
-Use `scopes: global`, `scopes: workspace`, or `scopes: all` to control what moves. Imports skip existing files unless `overwrite: true` is provided.
+Use `nomadworks_sync_pull` and `nomadworks_sync_push` for Git. Git, not NomadWorks, handles text-file merges and conflicts in the PAI root.
