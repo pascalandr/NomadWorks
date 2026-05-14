@@ -82,44 +82,6 @@ This tool performs the full close flow synchronously:
 - archives the raw runtime transcript
 - returns the final closed result from the tool call itself
 
-## `nomadworks_memory_status`
-
-Shows the configured portable memory exchange path and the latest export manifest when present.
-
-### Arguments
-
-- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
-
-### Notes
-
-- Requires `features.session_memory: true`.
-- The path may point at a normal folder or a Git repository managed outside NomadWorks.
-
-## `nomadworks_memory_export`
-
-Exports legacy portable workflow memory to the configured exchange directory.
-
-### Arguments
-
-- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
-- `include_runtime`: optional `true` or `false`. Raw runtime discussion files are excluded unless this is true.
-- `include_opencode_sessions`: optional `true` or `false`. Includes previously exported native OpenCode session JSON files only when true.
-
-### Exported content
-
-- `tasks/current.md`
-- `tasks/done.md`
-- `tasks/discussions/`
-- `docs/scrs/current.md`
-- `docs/scrs/done.md`
-- `.nomadworks/pai/MEMORY/`
-- `.nomadworks/pai/USER/` only when `session_memory.include_pai_user: true`
-- `.nomadworks/memory/opencode-sessions/` only when `include_opencode_sessions` or `session_memory.include_opencode_sessions` is true
-
-Files matching common secret/token/private-key patterns are skipped and listed in the export result.
-
-The recommended durable PAI model is the Git-managed PAI root used by the sync tools, not copying durable PAI memory back and forth through this legacy export.
-
 ## `nomadworks_session_export`
 
 Exports selected OpenCode sessions with the native `opencode export <sessionID>` command into the workspace area of the Git-managed PAI root. If no `session_ids` are provided, it exports the current OpenCode session.
@@ -127,43 +89,27 @@ Exports selected OpenCode sessions with the native `opencode export <sessionID>`
 ### Arguments
 
 - `session_ids`: optional OpenCode session IDs, separated by commas or whitespace. Uses the current session when empty.
-- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
-- `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
+- `repo_path`: optional PAI root path. Uses `pai.root`, `sync.repo_path`, plugin `pai_root`, or plugin `sync_repo_path` when empty.
+- `opencode_command`: optional OpenCode executable path or command. Uses `pai.opencode_command` or `opencode` when empty.
 
 ### Notes
 
-- Requires `features.session_memory: true`.
 - Generated files live under `WORKSPACES/<repo-id>/SESSIONS/` inside the PAI repository.
 - Run `nomadworks_session_import` on another machine to import them with the native `opencode import <file>` command.
 
 ## `nomadworks_session_import`
 
-Imports selected OpenCode sessions from native `opencode export` JSON files in the memory exchange directory.
+Imports selected OpenCode sessions from native `opencode export` JSON files in the workspace area of the Git-managed PAI root.
 
 ### Arguments
 
 - `session_ids`: optional session IDs to import. Imports all exported OpenCode sessions in the manifest when empty.
-- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
-- `opencode_command`: optional OpenCode executable path or command. Uses `session_memory.opencode_command` or `opencode` when empty.
+- `repo_path`: optional PAI root path. Uses `pai.root`, `sync.repo_path`, plugin `pai_root`, or plugin `sync_repo_path` when empty.
+- `opencode_command`: optional OpenCode executable path or command. Uses `pai.opencode_command` or `opencode` when empty.
 
 ### Notes
 
-- Requires `features.session_memory: true`.
 - Uses the native `opencode import <file>` command in the current worktree.
-
-## `nomadworks_memory_import`
-
-Imports portable workflow memory from the configured exchange directory.
-
-### Arguments
-
-- `repo_path`: optional memory Git repository path. Uses `session_memory.repo_path` when empty.
-- `overwrite`: optional `true` or `false`. Existing files are skipped unless true.
-
-### Notes
-
-- Requires `features.session_memory: true`.
-- Imports only files listed in the export manifest and only under approved NomadWorks memory/task/SCR paths.
 
 ## `nomadworks_sync_status`
 
@@ -171,35 +117,7 @@ Shows sync repository status for global PAI and the current workspace.
 
 ### Arguments
 
-- `repo_path`: optional sync Git repository path. Uses `sync.repo_path`, `session_memory.repo_path`, or plugin `sync_repo_path`.
-
-## `nomadworks_sync_export`
-
-Updates manifests for selected scopes in the Git-managed PAI repository.
-
-### Arguments
-
-- `repo_path`: optional sync Git repository path.
-- `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
-- `include_runtime`: legacy argument; durable PAI memory is stored directly in the PAI repository.
-- `include_opencode_sessions`: legacy argument; native OpenCode session exports are tracked from `WORKSPACES/<repo-id>/SESSIONS/`.
-
-### Notes
-
-- `global` records files under `USER/`, `MEMORY/`, and `LEARNINGS/`.
-- `workspace` records files under `WORKSPACES/<repo-id>/`.
-
-## `nomadworks_sync_import`
-
-Scaffolds selected PAI scopes and imports native OpenCode session exports listed in the workspace manifest.
-
-### Arguments
-
-- `repo_path`: optional sync Git repository path.
-- `scopes`: optional `global`, `workspace`, or `all`. Defaults to global and workspace.
-- `overwrite`: optional `true` or `false`. Existing files are skipped unless true.
-
-When importing the `workspace` scope, all native OpenCode session exports listed in the workspace manifest are imported with `opencode import <file>`.
+- `repo_path`: optional sync Git repository path. Uses `pai.root`, `sync.repo_path`, plugin `pai_root`, or plugin `sync_repo_path`.
 
 ## `nomadworks_sync_pull`
 
@@ -212,7 +130,7 @@ Runs `git add .`, `git commit`, and `git push` in the configured sync repository
 ### Arguments
 
 - `repo_path`: optional sync Git repository path.
-- `message`: optional commit message. Defaults to `sync nomadworks memory`.
+- `message`: optional commit message. Defaults to `sync nomadworks pai`.
 
 ## `nomadflow_run_workflow`
 

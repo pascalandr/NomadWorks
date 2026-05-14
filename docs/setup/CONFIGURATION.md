@@ -40,7 +40,6 @@ features:
   debug_dumps: true
   codemap_verification: true
   # drive_to_done: false
-  # session_memory: false
   # pai_context: false
 
 policies:
@@ -141,30 +140,7 @@ Create `.nomadworks/agents/<agent>.md` to:
 
 - `features.keep_builtin_agents`: when `true`, NomadWorks will not disable agents that OpenCode already registered, including built-in agents such as `build`, `plan`, `general`, and `explore`. NomadWorks will still set `product_manager` as the default agent.
 - `features.drive_to_done`: when `true`, PMA may explicitly keep a task lifecycle moving until `DONE`, `HARD BLOCKER`, or `CYCLE LIMIT` using the existing task/evidence workflow.
-- `features.session_memory`: when `true`, enables portable workflow memory export/import tools.
 - `features.pai_context`: when `true`, injects selected global and workspace PAI user files into configured agent prompts.
-
-## Session memory
-
-```yaml
-features:
-  session_memory: true
-
-session_memory:
-  repo_path: ../nomadworks-pai
-  include_runtime: false
-  include_pai_user: false
-  include_opencode_sessions: false
-  opencode_command: opencode
-
-sync:
-  repo_path: ../nomadworks-pai
-  auto_pull_on_start: false
-```
-
-`nomadworks_memory_export` remains available for legacy portable workflow exports. The recommended PAI model is to store durable global and workspace memory directly in the Git-managed PAI root, not to copy it between the project and a staging directory.
-
-Use `nomadworks_session_export` to export the current OpenCode session, or pass explicit session IDs to export selected sessions using native `opencode export <sessionID>` JSON. Use `nomadworks_session_import` on another machine to import those files with native `opencode import <file>`. `nomadworks_sync_import` also imports all exported OpenCode sessions listed in the workspace manifest after `nomadworks_sync_pull`.
 
 ## PAI context
 
@@ -174,12 +150,9 @@ features:
 
 pai:
   root: ../nomadworks-pai
-  global:
-    enabled: true
-    sync: true
+  opencode_command: opencode
   workspace:
     enabled: true
-    sync: true
     context_files:
       - MEMORY/PROJECT.md
       - MEMORY/DECISIONS.md
@@ -196,11 +169,6 @@ pai:
 
 When enabled, NomadWorks appends selected global PAI files first, then selected workspace PAI files. Both live in the Git-managed PAI root, outside the project repository. Global PAI uses `USER/`, `MEMORY/`, and `LEARNINGS/`; workspace PAI uses `WORKSPACES/<repo-id>/`. Neither overrides repository truth, SCRs, task files, evidence, docs, or CodeMaps.
 
-## Sync scopes
+Use `nomadworks_session_export` to export the current OpenCode session, or pass explicit session IDs to export selected sessions using native `opencode export <sessionID>` JSON. Use `nomadworks_session_import` on another machine after `nomadworks_sync_pull` to import those files with native `opencode import <file>`.
 
-`nomadworks_sync_export` updates manifests for the Git-managed PAI root. `nomadworks_sync_import` scaffolds missing PAI folders and imports native OpenCode session JSON files listed in the workspace manifest.
-
-- `global`: global PAI under `USER/`, `MEMORY/`, and `LEARNINGS/`.
-- `workspace`: repo-specific PAI under `WORKSPACES/<repo-id>/`.
-
-Use `nomadworks_sync_pull` and `nomadworks_sync_push` for Git. Git, not NomadWorks, handles text-file merges and conflicts in the PAI root.
+Use `nomadworks_sync_pull` and `nomadworks_sync_push` for Git. Git, not NomadWorks, handles text-file merges and conflicts in the PAI root. Global PAI lives under `USER/`, `MEMORY/`, and `LEARNINGS/`; repo-specific PAI lives under `WORKSPACES/<repo-id>/`.

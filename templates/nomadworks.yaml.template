@@ -14,31 +14,19 @@ features:
   # keep_builtin_agents: false # If true, do not disable agents OpenCode already registered, including built-ins
   codemap_verification: true
   # drive_to_done: false # If true, PMA may explicitly run tasks until DONE, HARD BLOCKER, or CYCLE LIMIT
-  # session_memory: false # If true, enables portable workflow memory export/import tools
   # pai_context: false # If true, injects selected Git-managed PAI root context into configured agents
 
 drive_to_done:
   max_cycles: 5
 
-session_memory:
-  # repo_path: ../nomadworks-memory # Optional Git-managed memory directory, absolute or relative to the worktree
-  include_runtime: false
-  include_pai_user: false
-  include_opencode_sessions: false
-  # opencode_command: opencode # Optional executable path or command for native OpenCode session export/import
-
 sync:
   # repo_path: ../nomadworks-pai # Optional Git-managed PAI repository
-  auto_pull_on_start: false
 
 pai:
   # root: ../nomadworks-pai # Optional Git-managed PAI root; defaults to sync.repo_path or global NomadWorks config
-  global:
-    enabled: true
-    sync: true
+  # opencode_command: opencode # Optional executable path or command for native OpenCode session export/import
   workspace:
     enabled: true
-    sync: true
     context_files:
       - MEMORY/PROJECT.md
       - MEMORY/DECISIONS.md

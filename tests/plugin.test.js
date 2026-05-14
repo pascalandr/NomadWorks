@@ -1,6 +1,8 @@
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { spawnSync } from "node:child_process";
+import { jest } from "@jest/globals";
 
 import NomadWorksPlugin from "../src/index.js";
 
@@ -11,48 +13,150 @@ function createTestEnv(configText) {
   return root;
 }
 
-function repoId(worktree) {
-  return path.basename(worktree).toLowerCase().replace(/[^a-z0-9._-]+/g, "-") || "repository";
+function createGitRepo() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "nomadworks-pai-test-"));
+  const result = spawnSync("git", ["init"], { cwd: root, encoding: "utf8", shell: false });
+  if (result.status !== 0) throw new Error(result.stderr || result.stdout || "git init failed");
+  return root;
 }
 
-describe("NomadWorks plugin memory behavior", () => {
-  test("memory import rejects traversal entries from manifest files", async () => {
-    const exchangeBase = fs.mkdtempSync(path.join(os.tmpdir(), "nomadworks-memory-test-"));
-    const worktree = createTestEnv([
-      "features:",
-      "  session_memory: true",
-      "session_memory:",
-      `  repo_path: ${JSON.stringify(exchangeBase)}`,
-      ""
-    ].join("\n"));
-    const sourceRoot = path.join(exchangeBase, repoId(worktree));
-    const sourceAttackPath = path.join(sourceRoot, ".github", "workflows", "pwn.yml");
-    fs.mkdirSync(path.dirname(sourceAttackPath), { recursive: true });
-    fs.writeFileSync(sourceAttackPath, "name: pwn", "utf8");
-    fs.writeFileSync(path.join(sourceRoot, "manifest.json"), JSON.stringify({
-      version: 1,
-      files: ["tasks/current.md/../../.github/workflows/pwn.yml"]
-    }), "utf8");
-
-    const plugin = await NomadWorksPlugin({ worktree, options: {} });
-    const result = JSON.parse(await plugin.tool.nomadworks_memory_import.execute({ overwrite: "true" }, { worktree }));
-
-    expect(result.imported_files).toBe(0);
-    expect(result.skipped_files).toEqual([{ file: "tasks/current.md/../../.github/workflows/pwn.yml", reason: "invalid path" }]);
-    expect(fs.existsSync(path.join(worktree, ".github", "workflows", "pwn.yml"))).toBe(false);
-  });
-
+describe("NomadWorks plugin PAI behavior", () => {
   test("plugin load does not scaffold PAI sync folders without PAI or memory configuration", async () => {
     const worktree = createTestEnv([
       "features:",
       "  debug_dumps: false",
-      "  session_memory: false",
       "  pai_context: false",
       ""
     ].join("\n"));
 
     await NomadWorksPlugin({ worktree, options: {} });
 
+    expect(fs.existsSync(path.join(worktree, ".nomadworks", "pai"))).toBe(false);
+    expect(fs.existsSync(path.join(worktree, ".nomadworks", "memory"))).toBe(false);
     expect(fs.existsSync(path.join(worktree, ".nomadworks", "memory", "sync"))).toBe(false);
+  });
+
+  test("PAI context without configured root does not create local sync fallback", async () => {
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      "  pai_context: true",
+      "pai:",
+      "  apply_to_agents:",
+      "    - product_manager",
+      "  context_files:",
+      "    - USER/ABOUTME.md",
+      ""
+    ].join("\n"));
+
+    await NomadWorksPlugin({ worktree, options: {} });
+
+    expect(fs.existsSync(path.join(worktree, ".nomadworks", "memory", "sync"))).toBe(false);
+  });
+
+  test("sync push requires an explicit configured Git-backed PAI root", async () => {
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    await expect(plugin.tool.nomadworks_sync_push.execute({}, { worktree })).resolves.toMatch(/^FAIL: Configure pai\.root/);
+  });
+
+  test("sync pull requires an explicit configured Git-backed PAI root", async () => {
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    await expect(plugin.tool.nomadworks_sync_pull.execute({}, { worktree })).resolves.toMatch(/^FAIL: Configure pai\.root/);
+  });
+
+  test("sync status includes real Git status for configured PAI repo", async () => {
+    const paiRoot = createGitRepo();
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      "pai:",
+      `  root: ${JSON.stringify(paiRoot)}`,
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    const result = JSON.parse(await plugin.tool.nomadworks_sync_status.execute({}, { worktree }));
+
+    expect(result.is_git_repository).toBe(true);
+    expect(result.git_status.status).toBe(0);
+    expect(result.git_status.stdout).toContain("##");
+  });
+
+  test("sync push reports failed Git commands as FAIL", async () => {
+    const paiRoot = createGitRepo();
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      "pai:",
+      `  root: ${JSON.stringify(paiRoot)}`,
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    await expect(plugin.tool.nomadworks_sync_push.execute({}, { worktree })).resolves.toMatch(/^FAIL: git (commit|push)/);
+  });
+
+  test("session export requires an explicit configured PAI root", async () => {
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    await expect(plugin.tool.nomadworks_session_export.execute({ session_ids: "abc" }, { worktree })).resolves.toMatch(/^FAIL: Configure pai\.root/);
+  });
+
+  test("session import rejects manifest entries outside SESSIONS json exports", async () => {
+    const paiRoot = fs.mkdtempSync(path.join(os.tmpdir(), "nomadworks-pai-test-"));
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      "pai:",
+      `  root: ${JSON.stringify(paiRoot)}`,
+      ""
+    ].join("\n"));
+    const workspaceRoot = path.join(paiRoot, "WORKSPACES", path.basename(worktree).toLowerCase().replace(/[^a-z0-9._-]+/g, "-"));
+    fs.mkdirSync(workspaceRoot, { recursive: true });
+    fs.writeFileSync(path.join(workspaceRoot, "README.md"), "not a session", "utf8");
+    fs.writeFileSync(path.join(workspaceRoot, "manifest.json"), JSON.stringify({
+      version: 1,
+      files: ["README.md"],
+      opencode_sessions: [{ session_id: "abc", file: "README.md", format: "opencode-export-json" }]
+    }), "utf8");
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+
+    const result = JSON.parse(await plugin.tool.nomadworks_session_import.execute({}, { worktree }));
+
+    expect(result.imported_sessions).toEqual([]);
+    expect(result.failed_sessions).toEqual([{ session_id: "abc", reason: "invalid session export path" }]);
+  });
+
+  test("configured PAI root inside the workspace is rejected", async () => {
+    const consoleError = jest.spyOn(console, "error").mockImplementation(() => {});
+    const worktree = createTestEnv([
+      "features:",
+      "  debug_dumps: false",
+      "pai:",
+      "  root: .nomadworks/pai",
+      ""
+    ].join("\n"));
+    const plugin = await NomadWorksPlugin({ worktree, options: {} });
+    consoleError.mockRestore();
+
+    await expect(plugin.tool.nomadworks_sync_status.execute({}, { worktree })).resolves.toMatch(/^FAIL: PAI root must be outside the workspace/);
+    expect(fs.existsSync(path.join(worktree, ".nomadworks", "pai"))).toBe(false);
   });
 });
