@@ -19,5 +19,8 @@ sources_of_truth:
     description: "Bundled testing policy."
   - path: ui-ux-guidelines.md
     description: "Bundled UI/UX policy."
+commands:
+  - command: npm test
+    description: "Run tests that verify plugin behavior using bundled policies."
 invariants:
   - "Policies in this directory are bundled defaults; repository overrides belong under .nomadworks/policies/."

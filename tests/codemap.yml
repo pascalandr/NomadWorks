@@ -2,11 +2,14 @@ scope: module
 parent: ../codemap.yml
 entrypoints:
   - path: plugin.test.js
-    description: "Regression coverage for plugin onboarding and option resolution behavior."
+    description: "Regression coverage for plugin onboarding, PAI behavior, session sync, and option resolution behavior."
   - path: validate.test.js
     description: "Regression coverage for NomadWorks validation logic."
+  - path: pai-session-export.test.js
+    description: "Regression coverage for sanitized and raw session export commands."
 commands:
   - command: npm test
     description: "Run all Jest tests."
 invariants:
   - "Safety regressions must cover onboarding opt-out, git-only defaults, and existing config preservation."
+  - "PAI and session sync regressions must keep durable state outside the project worktree and require Git-backed roots."

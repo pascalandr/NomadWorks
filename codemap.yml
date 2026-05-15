@@ -1,18 +1,19 @@
 scope: repo
 modules:
   - path: src
-    description: "Runtime plugin implementation and validation logic."
+    description: "Runtime plugin implementation, tool wiring, onboarding, PAI sync, and validation logic."
   - path: scripts
     description: "Build and release helper scripts."
   - path: tests
-    description: "Jest regression tests for plugin behavior and validation logic."
+    description: "Jest regression tests for plugin behavior, PAI behavior, and validation logic."
   - path: agents
     description: "Bundled NomadWorks agent prompt definitions."
   - path: policies
-    description: "Bundled default policy documents."
-sources_of_truth:
+    description: "Bundled shared default policy documents."
+entrypoints:
   - path: package.json
-    description: "Package metadata, scripts, dependencies, and publish file allowlist."
+    description: "Package metadata, scripts, dependencies, and published entrypoint declaration."
+sources_of_truth:
   - path: package-lock.json
     description: "Locked npm dependency graph."
   - path: README.md
@@ -26,8 +27,10 @@ commands:
     description: "Run the Jest test suite."
   - command: npm run build
     description: "Build distributable files into dist/."
-  - command: npm pack --dry-run
-    description: "Verify package contents before publishing."
+  - command: npm run release:check
+    description: "Run release readiness checks."
 invariants:
+  - "Root CodeMap describes only immediate repository children; subdirectory internals belong to local codemap.yml files."
   - "Do not ignore repository-local .nomadworks customization surfaces; only generated/runtime subpaths should be ignored."
   - "Generated dist output must be produced from src via npm run build."
+  - "Runtime state under hidden tool-owned directories is not indexed here."

@@ -6,9 +6,9 @@ This document defines the project's tech stack and architectural patterns.
 - **Language:** JavaScript (ES modules).
 - **Runtime/Framework:** Node.js package exposing an OpenCode plugin via `@opencode-ai/plugin`.
 - **Frontend (if applicable):** Not applicable; this package provides CLI/plugin workflow tooling.
-- **State Management:** Repository-local YAML/Markdown files plus `.nomadworks/runtime/` for generated session state.
-- **Testing Framework:** Jest, run through `npm test`.
-- **Database/Storage:** Filesystem-based configuration, generated artifacts, task records, and documentation.
+- **State Management:** Repository-local YAML/Markdown files, `.nomadworks/runtime/` generated session state, and optional Git-managed PAI roots.
+- **Testing Framework:** Jest via `node --experimental-vm-modules`, run through `npm test`.
+- **Database/Storage:** Local filesystem plus Git repositories for durable project and PAI state.
 
 ## Architectural Patterns
 - **Feature-First:** Organize code into distinct features or modules.

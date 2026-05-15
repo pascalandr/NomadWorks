@@ -2,7 +2,7 @@ scope: module
 parent: ../codemap.yml
 entrypoints:
   - path: index.js
-    description: "OpenCode plugin entrypoint, tool registration, onboarding, agent loading, and workflow helpers."
+    description: "OpenCode plugin entrypoint, tool registration, onboarding, PAI/session sync, agent loading, and workflow helpers."
 internals:
   - path: validate_logic.js
     description: "CodeMap and workflow artifact validation implementation used by the plugin and tests."
@@ -14,3 +14,5 @@ commands:
 invariants:
   - "Auto-onboarding must not overwrite existing repository NomadWorks configuration."
   - "Filesystem scaffolding must respect onboarding mode and git-only auto-init settings."
+  - "PAI durable sync state must stay outside the project worktree."
+  - "Mutating PAI/session tools require a Git-backed PAI root."

@@ -17,5 +17,10 @@ sources_of_truth:
     description: "Bundled UI/UX Designer agent prompt."
   - path: workflow_runner.md
     description: "Bundled Workflow Runner agent prompt."
+commands:
+  - command: npm test
+    description: "Run tests that verify bundled plugin behavior."
+  - command: npm run build
+    description: "Verify bundled agent files are copied into dist/."
 invariants:
   - "Agent prompt files are bundled package inputs and must remain listed in package contents."
