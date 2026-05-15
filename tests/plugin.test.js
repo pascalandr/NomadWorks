@@ -367,3 +367,88 @@ describe("NomadWorks plugin PAI behavior", () => {
     expect(fs.existsSync(path.join(worktree, ".nomadworks", "pai"))).toBe(false);
   });
 });
+
+async function waitForMockCall(mockFn) {
+  for (let attempt = 0; attempt < 20; attempt += 1) {
+    if (mockFn.mock.calls.length > 0) return;
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  throw new Error("Timed out waiting for expected mock call");
+}
+
+describe("NomadWorks workflow runner monitoring", () => {
+  test("workflow runner monitor handles prompt results without data.parts", async () => {
+    const worktree = createTestEnv([
+      "enabled: true",
+      "team_mode: full",
+      "features:",
+      "  debug_dumps: false",
+      ""
+    ].join("\n"));
+    const promptAsync = jest.fn().mockResolvedValue({ data: true });
+    const client = {
+      session: {
+        create: jest.fn().mockResolvedValue({ data: { id: "runner-no-parts" } }),
+        prompt: jest.fn().mockResolvedValue({ data: {} }),
+        promptAsync
+      }
+    };
+    const plugin = await NomadWorksPlugin({ worktree, options: {}, client });
+
+    const result = await plugin.tool.nomadflow_run_workflow.execute(
+      { task_path: "missing-task.md", instructions: "Audit only." },
+      { worktree, sessionId: "pma-session" }
+    );
+    await waitForMockCall(promptAsync);
+
+    expect(result).toContain("SUCCESS: Workflow Runner session started");
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({
+      path: { id: "pma-session" },
+      body: expect.objectContaining({
+        parts: [expect.objectContaining({
+          text: expect.stringContaining("No final text was returned by the Workflow Runner session.")
+        })]
+      })
+    }));
+  });
+
+  test("workflow runner monitor falls back when prompt result parts are empty", async () => {
+    const worktree = createTestEnv([
+      "enabled: true",
+      "team_mode: full",
+      "features:",
+      "  debug_dumps: false",
+      ""
+    ].join("\n"));
+    const promptAsync = jest.fn().mockResolvedValue({ data: true });
+    const client = {
+      session: {
+        create: jest.fn().mockResolvedValue({ data: { id: "runner-empty-parts" } }),
+        prompt: jest.fn().mockResolvedValue({
+          data: {
+            parts: [{ type: "text", text: "   " }],
+            text: "fallback final summary"
+          }
+        }),
+        promptAsync
+      }
+    };
+    const plugin = await NomadWorksPlugin({ worktree, options: {}, client });
+
+    const result = await plugin.tool.nomadflow_run_workflow.execute(
+      { task_path: "missing-task.md", instructions: "Audit only." },
+      { worktree, sessionId: "pma-session" }
+    );
+    await waitForMockCall(promptAsync);
+
+    expect(result).toContain("SUCCESS: Workflow Runner session started");
+    expect(promptAsync).toHaveBeenCalledWith(expect.objectContaining({
+      path: { id: "pma-session" },
+      body: expect.objectContaining({
+        parts: [expect.objectContaining({
+          text: expect.stringContaining("fallback final summary")
+        })]
+      })
+    }));
+  });
+});
