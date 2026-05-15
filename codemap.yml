@@ -22,6 +22,8 @@ sources_of_truth:
     description: "Shared bundled agent guidance included by agent prompts."
   - path: .gitignore
     description: "Repository ignore policy for generated and dependency files."
+  - path: AGENTS.md
+    description: "Repository-specific agent guidance for local OpenCode/NomadWorks execution."
 commands:
   - command: npm test
     description: "Run the Jest test suite."
